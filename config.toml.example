@@ -1,0 +1,14 @@
+# Dockenk (donk) user configuration
+# Default location: $XDG_CONFIG_HOME/dockenk/config.toml or ~/.config/dockenk/config.toml
+
+# Color theme: "dark" (Notefart Dark), "light" (Notefart Light), or "terminal"
+theme = "dark"
+
+# Terminal color capability: "auto", "truecolor", "256", "16", or "none"
+colors = "auto"
+
+# Icon profile: "nerd" (Nerd Fonts v3 Mono), "unicode", or "ascii"
+icons = "nerd"
+
+# Optional Docker daemon endpoint override (CLI --host and DOCKER_HOST take precedence)
+# host = "unix:///var/run/docker.sock"

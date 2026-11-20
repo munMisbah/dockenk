@@ -1,0 +1,3252 @@
+//! Core application state, Bento 6-card focus/zoom management, modal routing,
+//! keyboard/mouse event handling, and async backend event reconciliation.
+
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+};
+
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::Rect;
+use tokio::sync::mpsc::Sender;
+
+use crate::{
+    chrome::{
+        BentoGeometry, BentoSplitRatios, InspectorTab, LayoutMode, MAX_BOTTOM_ROW_HEIGHT,
+        MAX_LEFT_COL_WIDTH, MIN_BOTTOM_ROW_HEIGHT, MIN_LEFT_COL_WIDTH, PaneId,
+        appearance_modal_rect, compute_bento_geometry, confirm_modal_rect,
+        floating_pty_modal_rect, inner, input_modal_rect,
+    },
+    compose::{ComposeAction, ContainerSummary, ExplorerItem, group_containers},
+    config::{self, UserConfig},
+    docker::{
+        BackendCommand, BackendEvent, BackgroundTask, ContainerInspectDetail, EnvVarEntry,
+        ImageSummary, LayerProgress, LifecycleAction, MountPointInfo, NetworkAttachment,
+        TaskStatus,
+    },
+    field::Field,
+    logs::{LogBufferModel, sanitize_untrusted_text},
+    pty::{PtySessionState, encode_key_event},
+    stats::{ContainerStatsModel, ContainerStatsSnapshot, format_bytes},
+    theme::{Options, Theme},
+};
+
+const STATS_HISTORY_LIMIT: usize = 60;
+const MAX_PTY_SESSIONS: usize = 4;
+const DEFAULT_TERMINAL_AREA: Rect = Rect::new(0, 0, 120, 36);
+
+/// Stable target identifier captured when a destructive confirmation dialog opens.
+/// Never relies on transient list indices.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TargetId {
+    Container {
+        id: String,
+        name: String,
+    },
+    Image {
+        id: String,
+        repo_tag: String,
+    },
+    ComposeProject {
+        project: String,
+        working_dir: Option<String>,
+        config_files: Option<String>,
+    },
+    SystemPrune,
+    TaskCancel {
+        task_id: u64,
+        title: String,
+    },
+}
+
+/// Kind of destructive action gated by [`ConfirmDialog`].
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum DestructiveKind {
+    RemoveContainer { remove_volumes: bool },
+    KillContainer,
+    RemoveImage,
+    ComposeDown { remove_volumes: bool },
+    PruneUnused,
+    CancelTask,
+}
+
+/// Confirmation modal state for high-risk Docker / Compose operations.
+///
+/// Invariant: newly constructed dialogs ALWAYS start with `focus_confirm = false`
+/// (i.e. initial focus on `[ Cancel ]`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConfirmDialog {
+    pub title: String,
+    pub message: String,
+    pub target: TargetId,
+    pub kind: DestructiveKind,
+    pub focus_confirm: bool,
+}
+
+impl ConfirmDialog {
+    pub fn new(
+        title: impl Into<String>,
+        message: impl Into<String>,
+        target: TargetId,
+        kind: DestructiveKind,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            message: message.into(),
+            target,
+            kind,
+            focus_confirm: false,
+        }
+    }
+}
+
+/// Draft state for the `Alt+P` Appearance dialog.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AppearanceDraft {
+    pub options: Options,
+    pub selected_row: usize,
+    pub focus_apply: bool,
+    pub error: Option<String>,
+}
+
+impl AppearanceDraft {
+    pub fn from_options(options: Options) -> Self {
+        Self {
+            options,
+            selected_row: 0,
+            focus_apply: true,
+            error: None,
+        }
+    }
+}
+
+/// Active modal overlay above the Bento 6-card dashboard.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Modal {
+    None,
+    PtyBash {
+        container_id: String,
+    },
+    ConfirmDestructive(ConfirmDialog),
+    PullImage,
+    ComposeMenu {
+        project: String,
+        working_dir: Option<String>,
+        config_files: Option<String>,
+        selected: usize,
+    },
+    Appearance(AppearanceDraft),
+    Help,
+}
+
+/// Primary state owner for the Dockenk TUI cockpit.
+pub struct App {
+    pub options: Options,
+    pub theme: Theme,
+    pub config_path: Option<PathBuf>,
+    pub no_config: bool,
+    pub host_display: String,
+    pub daemon_version: Option<String>,
+    pub daemon_connected: bool,
+
+    // 6-card Bento layout state
+    pub focused_pane: PaneId,
+    pub zoomed_pane: Option<PaneId>,
+    pub ratios: BentoSplitRatios,
+
+    // Card 1: Explorer
+    pub containers: Vec<ContainerSummary>,
+    pub expanded_projects: HashSet<String>,
+    pub standalone_expanded: bool,
+    pub explorer_items: Vec<ExplorerItem>,
+    pub explorer_selected: usize,
+    pub explorer_scroll: usize,
+
+    pub selected_container_id: Option<String>,
+    pub selection_gen: u64,
+
+    // Card 2 & Card 3: Live Stats + Live Logs & Inspector
+    pub stats: ContainerStatsModel,
+    pub logs: LogBufferModel,
+    pub inspect: ContainerInspectDetail,
+    pub inspector_tab: InspectorTab,
+    pub env_masked: bool,
+    pub env_scroll: usize,
+    pub inspect_scroll: usize,
+
+    // Card 4: Images
+    pub images: Vec<ImageSummary>,
+    pub image_selected: usize,
+    pub image_scroll: usize,
+
+    // Card 5: Networks & Mounts
+    pub networks_scroll: usize,
+
+    // Card 6: Tasks & Pulling
+    pub tasks: Vec<BackgroundTask>,
+    pub task_selected: usize,
+    pub task_scroll: usize,
+    pub reclaimable_bytes: u64,
+    pub next_task_id: u64,
+
+    // Floating PTY Bash Terminal sessions
+    pub pty_sessions: HashMap<String, PtySessionState>,
+    pub active_pty_container: Option<String>,
+
+    // Status dock & escape hint
+    pub status_message: String,
+    pub status_is_error: bool,
+    pub pending_escape_hint: bool,
+
+    // Modals & help stack
+    pub modal: Modal,
+    pub help_return: Option<Box<Modal>>,
+    pub help_scroll: usize,
+
+    // Single-line input fields
+    pub filter_field: Field,
+    pub pull_field: Field,
+    pub filter_editing: bool,
+
+    // Deterministic geometry & mouse interaction tracking
+    pub geometry: Option<BentoGeometry>,
+    pub geometry_valid: bool,
+    pub dragging_divider: bool,
+
+    pub should_quit: bool,
+
+    // Internal plumbing
+    cmd_tx: Option<Sender<BackendCommand>>,
+    terminal_size: Rect,
+    dragging_horizontal_divider: bool,
+}
+
+impl App {
+    pub fn new(
+        options: Options,
+        config_path: Option<PathBuf>,
+        no_config: bool,
+        host: Option<String>,
+        cmd_tx: Option<Sender<BackendCommand>>,
+    ) -> Self {
+        let theme = Theme::new(options.theme, options.colors);
+        let host_display = host
+            .as_deref()
+            .map(sanitize_untrusted_text)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unix:///var/run/docker.sock".to_string());
+
+        Self {
+            options,
+            theme,
+            config_path,
+            no_config,
+            host_display,
+            daemon_version: None,
+            daemon_connected: false,
+
+            focused_pane: PaneId::Explorer,
+            zoomed_pane: None,
+            ratios: BentoSplitRatios::default(),
+
+            containers: Vec::new(),
+            expanded_projects: HashSet::new(),
+            standalone_expanded: true,
+            explorer_items: Vec::new(),
+            explorer_selected: 0,
+            explorer_scroll: 0,
+
+            selected_container_id: None,
+            selection_gen: 0,
+
+            stats: ContainerStatsModel {
+                current: ContainerStatsSnapshot::default(),
+                cpu_history: VecDeque::new(),
+                mem_history: VecDeque::new(),
+            },
+            logs: LogBufferModel::default(),
+            inspect: ContainerInspectDetail::default(),
+            inspector_tab: InspectorTab::Logs,
+            env_masked: true,
+            env_scroll: 0,
+            inspect_scroll: 0,
+
+            images: Vec::new(),
+            image_selected: 0,
+            image_scroll: 0,
+
+            networks_scroll: 0,
+
+            tasks: Vec::new(),
+            task_selected: 0,
+            task_scroll: 0,
+            reclaimable_bytes: 0,
+            next_task_id: 1,
+
+            pty_sessions: HashMap::new(),
+            active_pty_container: None,
+
+            status_message: "Connecting to Docker daemon...".to_string(),
+            status_is_error: false,
+            pending_escape_hint: false,
+
+            modal: Modal::None,
+            help_return: None,
+            help_scroll: 0,
+
+            filter_field: Field::default(),
+            pull_field: Field::default(),
+            filter_editing: false,
+
+            geometry: None,
+            geometry_valid: false,
+            dragging_divider: false,
+
+            should_quit: false,
+
+            cmd_tx,
+            terminal_size: DEFAULT_TERMINAL_AREA,
+            dragging_horizontal_divider: false,
+        }
+    }
+
+    /// Populates a realistic multi-stack snapshot so all 6 Bento cards can be
+    /// inspected and exercised even when no live Docker daemon snapshot has arrived yet.
+    pub fn with_demo_data(mut self) -> Self {
+        let containers = vec![
+            ContainerSummary {
+                id: "c8f92a1b4e1099a1".to_string(),
+                short_id: "c8f92a1b".to_string(),
+                name: "api-gateway".to_string(),
+                image: "nginx:1.27-alpine".to_string(),
+                state: "running".to_string(),
+                status: "Up 4 hours (healthy)".to_string(),
+                healthy_or_zero_exit: true,
+                ports_summary: ":8080->80/tcp".to_string(),
+                compose_project: Some("dockenk-prod".to_string()),
+                compose_service: Some("api-gateway".to_string()),
+                compose_working_dir: Some("/srv/dockenk-prod".to_string()),
+                compose_config_files: Some("/srv/dockenk-prod/compose.yaml".to_string()),
+            },
+            ContainerSummary {
+                id: "a1b2c3d4e5f60002".to_string(),
+                short_id: "a1b2c3d4".to_string(),
+                name: "postgres-main".to_string(),
+                image: "postgres:16-alpine".to_string(),
+                state: "running".to_string(),
+                status: "Up 4 hours (healthy)".to_string(),
+                healthy_or_zero_exit: true,
+                ports_summary: ":5432->5432/tcp".to_string(),
+                compose_project: Some("dockenk-prod".to_string()),
+                compose_service: Some("postgres-main".to_string()),
+                compose_working_dir: Some("/srv/dockenk-prod".to_string()),
+                compose_config_files: Some("/srv/dockenk-prod/compose.yaml".to_string()),
+            },
+            ContainerSummary {
+                id: "f0e1d2c3b4a50003".to_string(),
+                short_id: "f0e1d2c3".to_string(),
+                name: "redis-cache".to_string(),
+                image: "redis:7.4-alpine".to_string(),
+                state: "running".to_string(),
+                status: "Up 4 hours (healthy)".to_string(),
+                healthy_or_zero_exit: true,
+                ports_summary: ":6379->6379/tcp".to_string(),
+                compose_project: Some("dockenk-prod".to_string()),
+                compose_service: Some("redis-cache".to_string()),
+                compose_working_dir: Some("/srv/dockenk-prod".to_string()),
+                compose_config_files: Some("/srv/dockenk-prod/compose.yaml".to_string()),
+            },
+            ContainerSummary {
+                id: "9988776655440004".to_string(),
+                short_id: "99887766".to_string(),
+                name: "worker-ocr".to_string(),
+                image: "python:3.12-slim".to_string(),
+                state: "paused".to_string(),
+                status: "Up 2 hours (Paused)".to_string(),
+                healthy_or_zero_exit: false,
+                ports_summary: String::new(),
+                compose_project: None,
+                compose_service: None,
+                compose_working_dir: None,
+                compose_config_files: None,
+            },
+            ContainerSummary {
+                id: "1122334455660005".to_string(),
+                short_id: "11223344".to_string(),
+                name: "alpine-debug".to_string(),
+                image: "alpine:3.20".to_string(),
+                state: "exited".to_string(),
+                status: "Exited (0) 15 minutes ago".to_string(),
+                healthy_or_zero_exit: true,
+                ports_summary: String::new(),
+                compose_project: None,
+                compose_service: None,
+                compose_working_dir: None,
+                compose_config_files: None,
+            },
+        ];
+
+        self.expanded_projects.insert("dockenk-prod".to_string());
+        self.standalone_expanded = true;
+        self.containers = containers;
+        self.rebuild_explorer_items();
+
+        // Select the first container (`api-gateway`) by default.
+        if let Some(pos) = self
+            .explorer_items
+            .iter()
+            .position(|item| matches!(item, ExplorerItem::Container(_)))
+        {
+            self.explorer_selected = pos;
+            if let ExplorerItem::Container(c) = &self.explorer_items[pos] {
+                self.selected_container_id = Some(c.id.clone());
+            }
+        }
+
+        let sample = ContainerStatsSnapshot {
+            cpu_percent: 34.8,
+            cpu_cores: 4,
+            mem_used_bytes: 512 * 1024 * 1024,
+            mem_limit_bytes: 1024 * 1024 * 1024,
+            mem_percent: 50.0,
+            net_rx_bytes: 128 * 1024 * 1024,
+            net_tx_bytes: 32 * 1024 * 1024,
+            net_rx_rate: 12.4 * 1024.0 * 1024.0,
+            net_tx_rate: 3.1 * 1024.0 * 1024.0,
+            blk_read_bytes: 48 * 1024 * 1024,
+            blk_write_bytes: 19 * 1024 * 1024,
+            pids: 28,
+        };
+        self.record_stats_sample(sample);
+
+        self.logs.clear();
+        self.logs.push_raw_line(
+            Some("23:41:02.110".to_string()),
+            "INFO [http] GET /v1/health 200 1.2ms",
+            false,
+        );
+        self.logs.push_raw_line(
+            Some("23:41:04.892".to_string()),
+            "WARN [rate] burst threshold 82% ip=10.0.4.12",
+            false,
+        );
+        self.logs.push_raw_line(
+            Some("23:41:05.004".to_string()),
+            r#"{"level":"error","svc":"auth","msg":"upstream timeout","ms":5000}"#,
+            true,
+        );
+        self.logs.push_raw_line(
+            Some("23:41:08.310".to_string()),
+            "INFO [http] POST /v1/session 201 8.4ms",
+            false,
+        );
+
+        self.inspect = ContainerInspectDetail {
+            container_id: "c8f92a1b4e1099a1".to_string(),
+            env_vars: vec![
+                EnvVarEntry {
+                    key: "NGINX_HOST".to_string(),
+                    value: "api.dockenk.local".to_string(),
+                    is_sensitive: false,
+                },
+                EnvVarEntry {
+                    key: "DATABASE_URL".to_string(),
+                    value: "postgres://postgres:supersecret@postgres-main:5432/app".to_string(),
+                    is_sensitive: false,
+                },
+                EnvVarEntry {
+                    key: "JWT_SECRET_KEY".to_string(),
+                    value: "tok_live_991823019283".to_string(),
+                    is_sensitive: true,
+                },
+                EnvVarEntry {
+                    key: "POSTGRES_PASSWORD".to_string(),
+                    value: "s3cr3t-pass!".to_string(),
+                    is_sensitive: true,
+                },
+            ],
+            networks: vec![NetworkAttachment {
+                network_name: "dockenk_net".to_string(),
+                driver: "bridge".to_string(),
+                ipv4: "172.22.0.4/16".to_string(),
+                gateway: "172.22.0.1".to_string(),
+                mac: "02:42:ac:16:00:04".to_string(),
+                ports: vec!["0.0.0.0:8080->80/tcp".to_string()],
+            }],
+            mounts: vec![
+                MountPointInfo {
+                    kind: "bind".to_string(),
+                    source: "/srv/dockenk-prod/nginx.conf".to_string(),
+                    destination: "/etc/nginx/conf.d".to_string(),
+                    rw: false,
+                },
+                MountPointInfo {
+                    kind: "volume".to_string(),
+                    source: "dockenk_certs".to_string(),
+                    destination: "/certs".to_string(),
+                    rw: true,
+                },
+            ],
+            command: "nginx -g daemon off;".to_string(),
+            image_id: "sha256:6b7df2a1c901".to_string(),
+            restart_policy: "unless-stopped".to_string(),
+            raw_json_pretty: "{\n  \"Id\": \"c8f92a1b4e1099a1\",\n  \"Name\": \"/api-gateway\",\n  \"State\": {\n    \"Status\": \"running\",\n    \"Running\": true\n  }\n}".to_string(),
+        };
+
+        self.images = vec![
+            ImageSummary {
+                id: "sha256:6b7df2a1c901".to_string(),
+                short_id: "6b7df2a1c901".to_string(),
+                repo_tag: "nginx:1.27-alpine".to_string(),
+                size_bytes: 45_300_000,
+                in_use: true,
+                dangling: false,
+            },
+            ImageSummary {
+                id: "sha256:88f12aa39c02".to_string(),
+                short_id: "88f12aa39c02".to_string(),
+                repo_tag: "postgres:16-alpine".to_string(),
+                size_bytes: 252_700_000,
+                in_use: true,
+                dangling: false,
+            },
+            ImageSummary {
+                id: "sha256:31aa9988cc03".to_string(),
+                short_id: "31aa9988cc03".to_string(),
+                repo_tag: "redis:7.4-alpine".to_string(),
+                size_bytes: 33_300_000,
+                in_use: true,
+                dangling: false,
+            },
+            ImageSummary {
+                id: "sha256:44bb7766dd04".to_string(),
+                short_id: "44bb7766dd04".to_string(),
+                repo_tag: "python:3.12-slim".to_string(),
+                size_bytes: 158_400_000,
+                in_use: true,
+                dangling: false,
+            },
+        ];
+
+        self.tasks = vec![BackgroundTask {
+            id: self.alloc_task_id(),
+            title: "Pull postgres:17-alpine".to_string(),
+            status: TaskStatus::Completed,
+            progress_percent: Some(100),
+            layers: vec![LayerProgress {
+                layer_id: "a3ed95caeb02".to_string(),
+                status: "Pull complete".to_string(),
+                current: 64_000_000,
+                total: 64_000_000,
+            }],
+            last_output: "Status: Image is up to date for postgres:17-alpine".to_string(),
+        }];
+
+        self.reclaimable_bytes = 1_450_000_000;
+        self.status_message = "READY (demo snapshot — waiting for Docker daemon)".to_string();
+        self.status_is_error = false;
+        self
+    }
+
+    /// Returns the currently active PTY session (either open in `Modal::PtyBash`
+    /// or tracked as `active_pty_container`).
+    pub fn active_pty(&self) -> Option<&PtySessionState> {
+        let id = match &self.modal {
+            Modal::PtyBash { container_id } => Some(container_id.as_str()),
+            _ => self.active_pty_container.as_deref(),
+        }?;
+        self.pty_sessions.get(id)
+    }
+
+    /// Mutable accessor for the active PTY session.
+    pub fn active_pty_mut(&mut self) -> Option<&mut PtySessionState> {
+        let id = match &self.modal {
+            Modal::PtyBash { container_id } => Some(container_id.clone()),
+            _ => self.active_pty_container.clone(),
+        }?;
+        self.pty_sessions.get_mut(&id)
+    }
+
+    /// Number of live (non-exited) PTY sessions.
+    pub fn active_pty_count(&self) -> usize {
+        self.pty_sessions
+            .values()
+            .filter(|s| s.exited.is_none())
+            .count()
+    }
+
+    /// Returns whether `container_id` has an active background/foreground PTY session.
+    pub fn has_pty_for(&self, container_id: &str) -> bool {
+        self.pty_sessions
+            .get(container_id)
+            .is_some_and(|s| s.exited.is_none())
+    }
+
+    /// Returns the currently selected container summary, if any.
+    pub fn selected_container(&self) -> Option<&ContainerSummary> {
+        let id = self.selected_container_id.as_deref()?;
+        self.containers.iter().find(|c| c.id == id)
+    }
+
+    /// Returns the currently selected image summary in Card 4.
+    pub fn selected_image(&self) -> Option<&ImageSummary> {
+        self.images.get(self.image_selected)
+    }
+
+    /// Returns the currently selected background task in Card 6.
+    pub fn selected_task(&self) -> Option<&BackgroundTask> {
+        self.tasks.get(self.task_selected)
+    }
+
+    /// Returns the most up-to-date terminal area for layout & minimum-size guards.
+    pub fn current_terminal_area(&self) -> Rect {
+        if self.geometry_valid {
+            self.geometry
+                .map(|g| g.terminal_area)
+                .unwrap_or(self.terminal_size)
+        } else {
+            self.terminal_size
+        }
+    }
+
+    /// Returns true if the terminal is below the absolute minimum main screen guard (`40x10`).
+    pub fn is_screen_too_small(&self) -> bool {
+        if self.geometry_valid
+            && let Some(g) = self.geometry
+        {
+            return g.mode == LayoutMode::TooSmall;
+        }
+        let area = self.current_terminal_area();
+        area.width < 40 || area.height < 10
+    }
+
+    /// Updates pending escape sequence hint from the streaming input decoder.
+    pub fn set_pending_escape(&mut self, pending: bool) {
+        self.pending_escape_hint = pending;
+        if pending {
+            self.status_message =
+                "Incomplete escape sequence detected — press Ctrl+G to recover".to_string();
+            self.status_is_error = false;
+        }
+    }
+
+    /// Reconciles an asynchronous event arriving from the Docker/Compose/PTY backend worker.
+    ///
+    /// Enforces `generation == self.selection_gen` for per-container telemetry
+    /// (`ContainerInspectLoaded`, `ContainerStatsSample`, `ContainerLogLine`) so stale
+    /// in-flight stream data from a previously selected container is discarded in O(1).
+    pub fn apply_backend_event(&mut self, evt: BackendEvent) {
+        match evt {
+            BackendEvent::DaemonConnected { host, version } => {
+                self.host_display = sanitize_untrusted_text(&host);
+                self.daemon_version = Some(sanitize_untrusted_text(&version));
+                self.daemon_connected = true;
+                self.status_message = format!(
+                    "Connected to Docker {} ({})",
+                    self.daemon_version.as_deref().unwrap_or("engine"),
+                    self.host_display
+                );
+                self.status_is_error = false;
+            }
+            BackendEvent::DaemonError { host, message } => {
+                if !host.is_empty() {
+                    self.host_display = sanitize_untrusted_text(&host);
+                }
+                self.daemon_connected = false;
+                self.status_message = sanitize_untrusted_text(&message);
+                self.status_is_error = true;
+            }
+            BackendEvent::SnapshotUpdated {
+                containers,
+                images,
+                reclaimable_bytes,
+            } => {
+                // Auto-expand any newly seen compose projects on first snapshot.
+                let was_empty = self.containers.is_empty();
+                for c in &containers {
+                    if was_empty && let Some(project) = &c.compose_project {
+                        self.expanded_projects.insert(project.clone());
+                    }
+                }
+                self.containers = containers;
+                self.images = images;
+                self.reclaimable_bytes = reclaimable_bytes;
+
+                if self.image_selected >= self.images.len() {
+                    self.image_selected = self.images.len().saturating_sub(1);
+                }
+                self.ensure_image_selection_visible();
+
+                self.rebuild_explorer_items();
+                self.reconcile_selected_container_after_snapshot();
+                self.geometry_valid = false;
+            }
+            BackendEvent::ContainerInspectLoaded { generation, detail } => {
+                if generation != self.selection_gen {
+                    return;
+                }
+                self.inspect = detail;
+                self.env_scroll = 0;
+                self.inspect_scroll = 0;
+                self.networks_scroll = 0;
+            }
+            BackendEvent::ContainerStatsSample { generation, sample } => {
+                if generation != self.selection_gen {
+                    return;
+                }
+                self.record_stats_sample(sample);
+            }
+            BackendEvent::ContainerLogLine {
+                generation,
+                timestamp,
+                line,
+                is_stderr,
+            } => {
+                if generation != self.selection_gen {
+                    return;
+                }
+                self.logs.push_raw_line(timestamp, &line, is_stderr);
+            }
+            BackendEvent::TaskUpdated(task) => {
+                if let Some(existing) = self.tasks.iter_mut().find(|t| t.id == task.id) {
+                    *existing = task;
+                } else {
+                    self.tasks.insert(0, task);
+                    self.task_selected = 0;
+                    self.task_scroll = 0;
+                }
+                if self.task_selected >= self.tasks.len() {
+                    self.task_selected = self.tasks.len().saturating_sub(1);
+                }
+            }
+            BackendEvent::StatusNotice { message, is_error } => {
+                self.status_message = sanitize_untrusted_text(&message);
+                self.status_is_error = is_error;
+            }
+            BackendEvent::PtyOpened {
+                container_id,
+                container_name,
+                shell,
+                rows,
+                cols,
+            } => {
+                let safe_name = sanitize_untrusted_text(&container_name);
+                let safe_shell = sanitize_untrusted_text(&shell);
+                if let Some(existing) = self.pty_sessions.get_mut(&container_id) {
+                    existing.container_name = safe_name.clone();
+                    existing.shell = safe_shell.clone();
+                    existing.exited = None;
+                    existing.resize(rows, cols);
+                } else {
+                    self.pty_sessions.insert(
+                        container_id.clone(),
+                        PtySessionState::new(
+                            container_id.clone(),
+                            safe_name.clone(),
+                            safe_shell.clone(),
+                            rows,
+                            cols,
+                        ),
+                    );
+                }
+                self.active_pty_container = Some(container_id.clone());
+                self.modal = Modal::PtyBash { container_id };
+                self.status_message = format!("PTY connected: {safe_name} ({safe_shell})");
+                self.status_is_error = false;
+                self.geometry_valid = false;
+            }
+            BackendEvent::PtyOutput {
+                container_id,
+                bytes,
+            } => {
+                if let Some(session) = self.pty_sessions.get_mut(&container_id) {
+                    session.process_bytes(&bytes);
+                }
+            }
+            BackendEvent::PtyExited {
+                container_id,
+                reason,
+            } => {
+                let safe_reason = sanitize_untrusted_text(&reason);
+                let name = self
+                    .pty_sessions
+                    .get(&container_id)
+                    .map(|s| s.container_name.clone())
+                    .unwrap_or_else(|| container_id.clone());
+                if let Some(session) = self.pty_sessions.get_mut(&container_id) {
+                    session.exited = Some(safe_reason.clone());
+                    session.minimized = false;
+                }
+                if matches!(&self.modal, Modal::PtyBash { container_id: active } if active == &container_id)
+                {
+                    self.modal = Modal::None;
+                    self.geometry_valid = false;
+                }
+                if self.active_pty_container.as_deref() == Some(container_id.as_str()) {
+                    self.active_pty_container = self
+                        .pty_sessions
+                        .iter()
+                        .find(|(_, s)| s.exited.is_none())
+                        .map(|(k, _)| k.clone());
+                }
+                self.status_message = format!("PTY session closed ({name}: {safe_reason})");
+                self.status_is_error = false;
+            }
+        }
+    }
+
+    /// Handles a keyboard event according to active modal / filter / Bento pane state.
+    pub fn handle_key(&mut self, key: KeyEvent) {
+        if key.kind == KeyEventKind::Release {
+            return;
+        }
+
+        // Dispatch by active modal first so modal input isolation is airtight.
+        match self.modal.clone() {
+            Modal::Help => {
+                self.handle_help_key(key);
+                return;
+            }
+            Modal::PtyBash { container_id } => {
+                self.handle_pty_key(&container_id, key);
+                return;
+            }
+            Modal::ConfirmDestructive(_) => {
+                self.handle_confirm_key(key);
+                return;
+            }
+            Modal::Appearance(_) => {
+                self.handle_appearance_key(key);
+                return;
+            }
+            Modal::PullImage => {
+                self.handle_pull_modal_key(key);
+                return;
+            }
+            Modal::ComposeMenu { .. } => {
+                self.handle_compose_menu_key(key);
+                return;
+            }
+            Modal::None => {}
+        }
+
+        // Guard extreme small screens: only allow quit or Esc.
+        if self.is_screen_too_small() {
+            if is_ctrl_char(key, 'q') {
+                self.request_quit();
+            } else if key.code == KeyCode::Esc {
+                self.filter_editing = false;
+                self.zoomed_pane = None;
+            }
+            return;
+        }
+
+        // Inline log filter editing mode.
+        if self.filter_editing {
+            self.handle_filter_key(key);
+            return;
+        }
+
+        // Global shortcuts (DESIGN.md Section 7.1)
+        if is_ctrl_char(key, 'q') {
+            self.request_quit();
+            return;
+        }
+        if key.code == KeyCode::F(1)
+            || (key.code == KeyCode::Char('?')
+                && !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT))
+        {
+            self.open_help(None);
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::ALT)
+            && matches!(key.code, KeyCode::Char('p') | KeyCode::Char('P'))
+        {
+            self.modal = Modal::Appearance(AppearanceDraft::from_options(self.options));
+            self.geometry_valid = false;
+            return;
+        }
+        if key.code == KeyCode::F(5) {
+            self.send_cmd(BackendCommand::RefreshAll);
+            self.status_message = "Refreshing Docker snapshot...".to_string();
+            self.status_is_error = false;
+            return;
+        }
+
+        // Resize Bento split dividers via Alt+Shift+Arrows.
+        if key.modifiers.contains(KeyModifiers::ALT) && key.modifiers.contains(KeyModifiers::SHIFT) {
+            match key.code {
+                KeyCode::Left => {
+                    self.ratios.left_col_width = self
+                        .ratios
+                        .left_col_width
+                        .saturating_sub(2)
+                        .max(MIN_LEFT_COL_WIDTH);
+                    self.geometry_valid = false;
+                    return;
+                }
+                KeyCode::Right => {
+                    self.ratios.left_col_width = self
+                        .ratios
+                        .left_col_width
+                        .saturating_add(2)
+                        .min(MAX_LEFT_COL_WIDTH);
+                    self.geometry_valid = false;
+                    return;
+                }
+                KeyCode::Up => {
+                    self.ratios.bottom_row_height = self
+                        .ratios
+                        .bottom_row_height
+                        .saturating_add(1)
+                        .min(MAX_BOTTOM_ROW_HEIGHT);
+                    self.geometry_valid = false;
+                    return;
+                }
+                KeyCode::Down => {
+                    self.ratios.bottom_row_height = self
+                        .ratios
+                        .bottom_row_height
+                        .saturating_sub(1)
+                        .max(MIN_BOTTOM_ROW_HEIGHT);
+                    self.geometry_valid = false;
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        // Pane cycling: F10 / Tab and Shift+F10 / Shift+Tab (BackTab)
+        if (key.code == KeyCode::F(10) && key.modifiers.contains(KeyModifiers::SHIFT))
+            || key.code == KeyCode::BackTab
+        {
+            self.focused_pane = self.focused_pane.prev();
+            if self.zoomed_pane.is_some() {
+                self.zoomed_pane = Some(self.focused_pane);
+            }
+            self.geometry_valid = false;
+            return;
+        }
+        if key.code == KeyCode::F(10) || key.code == KeyCode::Tab {
+            self.focused_pane = self.focused_pane.next();
+            if self.zoomed_pane.is_some() {
+                self.zoomed_pane = Some(self.focused_pane);
+            }
+            self.geometry_valid = false;
+            return;
+        }
+
+        // Esc restores zoom or clears active log filter.
+        if key.code == KeyCode::Esc {
+            if self.zoomed_pane.is_some() {
+                self.zoomed_pane = None;
+                self.geometry_valid = false;
+                self.status_message = "Restored Bento 6-card layout".to_string();
+                self.status_is_error = false;
+            } else if !self.logs.filter_query.is_empty() {
+                self.filter_field.clear();
+                self.logs.set_filter("");
+                self.status_message = "Log filter cleared".to_string();
+                self.status_is_error = false;
+            }
+            return;
+        }
+
+        // Ctrl+F jumps to Logs & Inspector filter field.
+        if is_ctrl_char(key, 'f') {
+            self.focused_pane = PaneId::LogsInspector;
+            self.filter_editing = true;
+            self.geometry_valid = false;
+            return;
+        }
+
+        // Plain (non-Ctrl, non-Alt) global shortcuts: 1..6, z, p, P, b
+        if !key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT)
+        {
+            match key.code {
+                KeyCode::Char(c @ '1'..='6') => {
+                    let n = (c as u8) - b'0';
+                    if let Some(pane) = PaneId::from_number(n) {
+                        self.focused_pane = pane;
+                        if self.zoomed_pane.is_some() {
+                            self.zoomed_pane = Some(pane);
+                        }
+                        self.geometry_valid = false;
+                    }
+                    return;
+                }
+                KeyCode::Char('z') => {
+                    if self.zoomed_pane.is_some() {
+                        self.zoomed_pane = None;
+                        self.status_message = "Restored Bento 6-card layout".to_string();
+                    } else {
+                        self.zoomed_pane = Some(self.focused_pane);
+                        self.status_message =
+                            format!("Zoomed {} (press z or Esc to restore)", self.focused_pane.title());
+                    }
+                    self.status_is_error = false;
+                    self.geometry_valid = false;
+                    return;
+                }
+                KeyCode::Char('p') => {
+                    self.modal = Modal::PullImage;
+                    self.geometry_valid = false;
+                    return;
+                }
+                KeyCode::Char('P') => {
+                    self.open_prune_confirm();
+                    return;
+                }
+                KeyCode::Char('b') => {
+                    self.open_or_resume_pty();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        // Pane-specific shortcuts.
+        match self.focused_pane {
+            PaneId::Explorer => self.handle_explorer_key(key),
+            PaneId::LiveStats => {}
+            PaneId::LogsInspector => self.handle_logs_inspector_key(key),
+            PaneId::Images => self.handle_images_key(key),
+            PaneId::NetworksMounts => self.handle_networks_key(key),
+            PaneId::TasksPulling => self.handle_tasks_key(key),
+        }
+    }
+
+    /// Handles bracketed paste text cleanly according to active modal/input state.
+    pub fn handle_paste(&mut self, text: &str) {
+        match &self.modal {
+            Modal::PtyBash { container_id } => {
+                if let Some(session) = self.pty_sessions.get_mut(container_id) {
+                    session.reset_scrollback();
+                }
+                self.send_cmd(BackendCommand::PtyInput {
+                    container_id: container_id.clone(),
+                    data: text.as_bytes().to_vec(),
+                });
+            }
+            Modal::PullImage => {
+                let cleaned = text.replace(['\r', '\n'], "");
+                self.pull_field.insert_str(&cleaned);
+            }
+            Modal::None if self.filter_editing => {
+                let cleaned = text.replace(['\r', '\n'], "");
+                self.filter_field.insert_str(&cleaned);
+                self.logs.set_filter(self.filter_field.text());
+            }
+            _ => {}
+        }
+    }
+
+    /// Handles mouse clicks, scroll wheel (without stealing focus), and divider drag.
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        let col = mouse.column;
+        let row = mouse.row;
+
+        // Scroll wheel inside active modals.
+        match &self.modal {
+            Modal::Help => {
+                match mouse.kind {
+                    MouseEventKind::ScrollUp => {
+                        self.help_scroll = self.help_scroll.saturating_sub(3);
+                    }
+                    MouseEventKind::ScrollDown => {
+                        self.help_scroll = self.help_scroll.saturating_add(3);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            Modal::PtyBash { container_id } => {
+                let cid = container_id.clone();
+                match mouse.kind {
+                    MouseEventKind::ScrollUp => {
+                        if let Some(session) = self.pty_sessions.get_mut(&cid) {
+                            session.scroll_up(3);
+                        }
+                    }
+                    MouseEventKind::ScrollDown => {
+                        if let Some(session) = self.pty_sessions.get_mut(&cid) {
+                            session.scroll_down(3);
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            Modal::None => {}
+            _ => return,
+        }
+
+        // Release active divider drag even if geometry invalidated mid-drag.
+        if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
+            self.dragging_divider = false;
+            self.dragging_horizontal_divider = false;
+            return;
+        }
+
+        // Handle ongoing divider drag smoothly.
+        if matches!(mouse.kind, MouseEventKind::Drag(MouseButton::Left)) {
+            if self.dragging_divider {
+                let new_w = col.clamp(MIN_LEFT_COL_WIDTH, MAX_LEFT_COL_WIDTH);
+                if new_w != self.ratios.left_col_width {
+                    self.ratios.left_col_width = new_w;
+                    self.geometry_valid = false;
+                }
+                return;
+            }
+            if self.dragging_horizontal_divider {
+                let body_bottom = self
+                    .geometry
+                    .map(|g| g.body.y.saturating_add(g.body.height))
+                    .unwrap_or(self.terminal_size.height.saturating_sub(4));
+                let desired = body_bottom
+                    .saturating_sub(row)
+                    .clamp(MIN_BOTTOM_ROW_HEIGHT, MAX_BOTTOM_ROW_HEIGHT);
+                if desired != self.ratios.bottom_row_height {
+                    self.ratios.bottom_row_height = desired;
+                    self.geometry_valid = false;
+                }
+                return;
+            }
+        }
+
+        // Reject hit-testing against stale geometry (ARCHITECTURE.md Section 7).
+        if !self.geometry_valid {
+            return;
+        }
+        let Some(geom) = self.geometry else {
+            return;
+        };
+
+        // Scroll wheel scrolls the pane UNDER the cursor without stealing keyboard focus!
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                if let Some(pane) = geom.pane_at(col, row) {
+                    self.scroll_pane(pane, -3);
+                }
+                return;
+            }
+            MouseEventKind::ScrollDown => {
+                if let Some(pane) = geom.pane_at(col, row) {
+                    self.scroll_pane(pane, 3);
+                }
+                return;
+            }
+            MouseEventKind::ScrollLeft => {
+                if geom.pane_at(col, row) == Some(PaneId::LogsInspector) {
+                    self.logs.horizontal_scroll = self.logs.horizontal_scroll.saturating_sub(4);
+                }
+                return;
+            }
+            MouseEventKind::ScrollRight => {
+                if geom.pane_at(col, row) == Some(PaneId::LogsInspector) {
+                    self.logs.horizontal_scroll = self.logs.horizontal_scroll.saturating_add(4);
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            return;
+        }
+
+        // Check vertical divider `⋮` drag start.
+        if let Some(div) = geom.vertical_divider
+            && col >= div.x
+            && col < div.x.saturating_add(div.width)
+            && row >= div.y
+            && row < div.y.saturating_add(div.height)
+        {
+            self.dragging_divider = true;
+            return;
+        }
+
+        // Check horizontal bottom row border drag start.
+        if let Some(hy) = geom.horizontal_bottom_border_y
+            && row == hy
+            && col >= geom.body.x
+            && col < geom.body.x.saturating_add(geom.body.width)
+        {
+            self.dragging_horizontal_divider = true;
+            return;
+        }
+
+        // Click on a Bento pane: focus it and handle inner row / tab hits.
+        let Some(pane) = geom.pane_at(col, row) else {
+            return;
+        };
+        self.focused_pane = pane;
+        self.filter_editing = false;
+
+        let Some(pane_rect) = geom.pane_rect(pane) else {
+            return;
+        };
+        let content_rect = inner(pane_rect);
+        if col < content_rect.x
+            || col >= content_rect.x.saturating_add(content_rect.width)
+            || row < content_rect.y
+            || row >= content_rect.y.saturating_add(content_rect.height)
+        {
+            return;
+        }
+        let rel_row = (row - content_rect.y) as usize;
+        let rel_col = col - content_rect.x;
+
+        match pane {
+            PaneId::Explorer => {
+                let idx = self.explorer_scroll.saturating_add(rel_row);
+                if idx < self.explorer_items.len() {
+                    self.explorer_selected = idx;
+                    match self.explorer_items[idx].clone() {
+                        ExplorerItem::ComposeHeader { project, .. } => {
+                            if !self.expanded_projects.remove(&project) {
+                                self.expanded_projects.insert(project);
+                            }
+                            self.rebuild_explorer_items();
+                            self.geometry_valid = false;
+                        }
+                        ExplorerItem::StandaloneHeader { .. } => {
+                            self.standalone_expanded = !self.standalone_expanded;
+                            self.rebuild_explorer_items();
+                            self.geometry_valid = false;
+                        }
+                        ExplorerItem::Container(c) => {
+                            self.select_container(Some(c.id));
+                        }
+                    }
+                }
+            }
+            PaneId::LogsInspector => {
+                // First inner row is the internal Tab Bar: [Logs] [Env] [Inspect/Mounts].
+                if rel_row == 0 {
+                    let third = (content_rect.width / 3).max(1);
+                    let tab = if rel_col < third {
+                        InspectorTab::Logs
+                    } else if rel_col < third.saturating_mul(2) {
+                        InspectorTab::Env
+                    } else {
+                        InspectorTab::InspectMounts
+                    };
+                    self.inspector_tab = tab;
+                    self.geometry_valid = false;
+                }
+            }
+            PaneId::Images => {
+                let idx = self.image_scroll.saturating_add(rel_row);
+                if idx < self.images.len() {
+                    self.image_selected = idx;
+                }
+            }
+            PaneId::TasksPulling => {
+                let idx = self.task_scroll.saturating_add(rel_row);
+                if idx < self.tasks.len() {
+                    self.task_selected = idx;
+                }
+            }
+            PaneId::LiveStats | PaneId::NetworksMounts => {}
+        }
+    }
+
+    /// Marks layout geometry invalid on terminal resize and propagates live PTY
+    /// dimensions when `Modal::PtyBash` is open.
+    pub fn handle_resize(&mut self, width: u16, height: u16) {
+        self.terminal_size = Rect::new(0, 0, width, height);
+        self.geometry_valid = false;
+
+        if let Modal::PtyBash { container_id } = &self.modal {
+            let cid = container_id.clone();
+            if let Some(modal_rect) = floating_pty_modal_rect(self.terminal_size) {
+                let vp = inner(modal_rect);
+                let rows = vp.height.max(1);
+                let cols = vp.width.max(1);
+                if let Some(session) = self.pty_sessions.get_mut(&cid) {
+                    session.resize(rows, cols);
+                }
+                self.send_cmd(BackendCommand::ResizePty {
+                    container_id: cid,
+                    rows,
+                    cols,
+                });
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal modal & pane handlers
+    // -------------------------------------------------------------------------
+
+    fn handle_help_key(&mut self, key: KeyEvent) {
+        if is_ctrl_char(key, 'q') {
+            self.request_quit();
+            return;
+        }
+        match key.code {
+            KeyCode::Esc | KeyCode::F(1) | KeyCode::Char('q') => {
+                self.modal = self
+                    .help_return
+                    .take()
+                    .map(|boxed| *boxed)
+                    .unwrap_or(Modal::None);
+                self.geometry_valid = false;
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.help_scroll = self.help_scroll.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.help_scroll = self.help_scroll.saturating_add(1);
+            }
+            KeyCode::PageUp => {
+                self.help_scroll = self.help_scroll.saturating_sub(10);
+            }
+            KeyCode::PageDown => {
+                self.help_scroll = self.help_scroll.saturating_add(10);
+            }
+            KeyCode::Home => {
+                self.help_scroll = 0;
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_pty_key(&mut self, container_id: &str, key: KeyEvent) {
+        // Only Ctrl+G (Hide/Minimize), F1 (Help), and Shift+PgUp/PgDn (scrollback)
+        // are intercepted by Dockenk; ALL other keys go straight to the container PTY.
+        if is_ctrl_char(key, 'g') {
+            if let Some(session) = self.pty_sessions.get_mut(container_id) {
+                session.minimized = true;
+            }
+            self.active_pty_container = Some(container_id.to_string());
+            self.modal = Modal::None;
+            self.geometry_valid = false;
+            self.status_message =
+                "Floating PTY minimized to background (press [b] to resume)".to_string();
+            self.status_is_error = false;
+            return;
+        }
+
+        if key.code == KeyCode::F(1) {
+            self.open_help(Some(Modal::PtyBash {
+                container_id: container_id.to_string(),
+            }));
+            return;
+        }
+
+        if key.modifiers.contains(KeyModifiers::SHIFT) {
+            match key.code {
+                KeyCode::PageUp => {
+                    if let Some(session) = self.pty_sessions.get_mut(container_id) {
+                        session.scroll_up(5);
+                    }
+                    return;
+                }
+                KeyCode::PageDown => {
+                    if let Some(session) = self.pty_sessions.get_mut(container_id) {
+                        session.scroll_down(5);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(session) = self.pty_sessions.get_mut(container_id) {
+            session.reset_scrollback();
+        }
+        let encoded = encode_key_event(key);
+        if !encoded.is_empty() {
+            self.send_cmd(BackendCommand::PtyInput {
+                container_id: container_id.to_string(),
+                data: encoded,
+            });
+        }
+    }
+
+    fn handle_confirm_key(&mut self, key: KeyEvent) {
+        let fits = confirm_modal_rect(self.current_terminal_area()).is_some();
+
+        if key.code == KeyCode::Esc {
+            self.modal = Modal::None;
+            self.geometry_valid = false;
+            self.status_message = "Action cancelled".to_string();
+            self.status_is_error = false;
+            return;
+        }
+        if key.code == KeyCode::F(1) {
+            let current = std::mem::replace(&mut self.modal, Modal::None);
+            self.open_help(Some(current));
+            return;
+        }
+
+        // Security guard: block all confirmation / destructive triggers when terminal < 36x8.
+        if !fits {
+            self.status_message =
+                "Terminal too small for confirmation (min 36x8); resize or press Esc".to_string();
+            self.status_is_error = true;
+            return;
+        }
+
+        let Modal::ConfirmDestructive(mut dialog) = std::mem::replace(&mut self.modal, Modal::None)
+        else {
+            return;
+        };
+
+        match key.code {
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => {
+                dialog.focus_confirm = !dialog.focus_confirm;
+                self.modal = Modal::ConfirmDestructive(dialog);
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('c') | KeyCode::Char('C') => {
+                self.geometry_valid = false;
+                self.status_message = "Action cancelled".to_string();
+                self.status_is_error = false;
+            }
+            KeyCode::Char('v') | KeyCode::Char('V') => {
+                match &mut dialog.kind {
+                    DestructiveKind::RemoveContainer { remove_volumes }
+                    | DestructiveKind::ComposeDown { remove_volumes } => {
+                        *remove_volumes = !*remove_volumes;
+                    }
+                    _ => {}
+                }
+                self.modal = Modal::ConfirmDestructive(dialog);
+            }
+            KeyCode::Char('y') | KeyCode::Char('Y') => {
+                self.geometry_valid = false;
+                self.execute_confirmed_action(dialog);
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                self.geometry_valid = false;
+                if dialog.focus_confirm {
+                    self.execute_confirmed_action(dialog);
+                } else {
+                    self.status_message = "Action cancelled".to_string();
+                    self.status_is_error = false;
+                }
+            }
+            _ => {
+                self.modal = Modal::ConfirmDestructive(dialog);
+            }
+        }
+    }
+
+    fn execute_confirmed_action(&mut self, dialog: ConfirmDialog) {
+        match (dialog.target, dialog.kind) {
+            (
+                TargetId::Container { id, name },
+                DestructiveKind::RemoveContainer { remove_volumes },
+            ) => {
+                self.send_cmd(BackendCommand::ContainerLifecycle {
+                    container_id: id,
+                    action: LifecycleAction::Remove {
+                        force: true,
+                        remove_volumes,
+                    },
+                });
+                self.status_message = if remove_volumes {
+                    format!("Removing container '{name}' (+ anonymous volumes)...")
+                } else {
+                    format!("Removing container '{name}'...")
+                };
+                self.status_is_error = false;
+            }
+            (TargetId::Container { id, name }, DestructiveKind::KillContainer) => {
+                self.send_cmd(BackendCommand::ContainerLifecycle {
+                    container_id: id,
+                    action: LifecycleAction::Kill,
+                });
+                self.status_message = format!("Sending SIGKILL to '{name}'...");
+                self.status_is_error = false;
+            }
+            (TargetId::Image { id, repo_tag }, DestructiveKind::RemoveImage) => {
+                self.send_cmd(BackendCommand::RemoveImage {
+                    image_id: id,
+                    force: false,
+                });
+                self.status_message = format!("Removing image '{repo_tag}'...");
+                self.status_is_error = false;
+            }
+            (
+                TargetId::ComposeProject {
+                    project,
+                    working_dir,
+                    config_files,
+                },
+                DestructiveKind::ComposeDown { remove_volumes },
+            ) => {
+                self.send_cmd(BackendCommand::RunCompose {
+                    project: project.clone(),
+                    working_dir,
+                    config_files,
+                    action: ComposeAction::Down { remove_volumes },
+                });
+                self.status_message = if remove_volumes {
+                    format!("Running docker compose down -v for '{project}'...")
+                } else {
+                    format!("Running docker compose down for '{project}'...")
+                };
+                self.status_is_error = false;
+            }
+            (TargetId::SystemPrune, DestructiveKind::PruneUnused) => {
+                self.send_cmd(BackendCommand::PruneUnused);
+                self.status_message = "Pruning unused Docker resources...".to_string();
+                self.status_is_error = false;
+            }
+            (TargetId::TaskCancel { task_id, title }, DestructiveKind::CancelTask) => {
+                self.send_cmd(BackendCommand::CancelTask { task_id });
+                self.status_message = format!("Cancelling task '{title}'...");
+                self.status_is_error = false;
+            }
+            _ => {
+                self.status_message = "Unsupported confirmation target".to_string();
+                self.status_is_error = true;
+            }
+        }
+    }
+
+    fn handle_appearance_key(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Esc {
+            self.modal = Modal::None;
+            self.geometry_valid = false;
+            return;
+        }
+        if key.code == KeyCode::F(1) {
+            let current = std::mem::replace(&mut self.modal, Modal::None);
+            self.open_help(Some(current));
+            return;
+        }
+        if appearance_modal_rect(self.current_terminal_area()).is_none() {
+            return;
+        }
+
+        let Modal::Appearance(mut draft) = std::mem::replace(&mut self.modal, Modal::None) else {
+            return;
+        };
+
+        let mut apply_now = false;
+        let mut cancel_now = false;
+
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                draft.selected_row = if draft.selected_row == 0 {
+                    3
+                } else {
+                    draft.selected_row - 1
+                };
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                draft.selected_row = (draft.selected_row + 1) % 4;
+            }
+            KeyCode::Tab => {
+                if draft.selected_row < 3 {
+                    draft.selected_row += 1;
+                    draft.focus_apply = true;
+                } else if draft.focus_apply {
+                    draft.focus_apply = false;
+                } else {
+                    draft.selected_row = 0;
+                    draft.focus_apply = true;
+                }
+            }
+            KeyCode::BackTab => {
+                if draft.selected_row == 3 && !draft.focus_apply {
+                    draft.focus_apply = true;
+                } else if draft.selected_row > 0 {
+                    draft.selected_row -= 1;
+                } else {
+                    draft.selected_row = 3;
+                    draft.focus_apply = false;
+                }
+            }
+            KeyCode::Left => match draft.selected_row {
+                0 => draft.options.theme = draft.options.theme.prev(),
+                1 => draft.options.colors = draft.options.colors.prev(),
+                2 => draft.options.icons = draft.options.icons.prev(),
+                _ => draft.focus_apply = !draft.focus_apply,
+            },
+            KeyCode::Right | KeyCode::Char(' ') => match draft.selected_row {
+                0 => draft.options.theme = draft.options.theme.next(),
+                1 => draft.options.colors = draft.options.colors.next(),
+                2 => draft.options.icons = draft.options.icons.next(),
+                _ => draft.focus_apply = !draft.focus_apply,
+            },
+            KeyCode::Char('t') | KeyCode::Char('T') => {
+                draft.selected_row = 0;
+                draft.options.theme = draft.options.theme.next();
+            }
+            KeyCode::Char('c') | KeyCode::Char('C') => {
+                draft.selected_row = 1;
+                draft.options.colors = draft.options.colors.next();
+            }
+            KeyCode::Char('i') | KeyCode::Char('I') => {
+                draft.selected_row = 2;
+                draft.options.icons = draft.options.icons.next();
+            }
+            KeyCode::Char('a') | KeyCode::Char('A') => {
+                apply_now = true;
+            }
+            KeyCode::Enter => {
+                if draft.selected_row == 3 && !draft.focus_apply {
+                    cancel_now = true;
+                } else {
+                    apply_now = true;
+                }
+            }
+            _ => {}
+        }
+
+        if cancel_now {
+            self.geometry_valid = false;
+            return;
+        }
+
+        if apply_now {
+            self.options = draft.options;
+            self.theme = Theme::new(self.options.theme, self.options.colors);
+
+            if self.no_config {
+                self.status_message = format!(
+                    "Applied appearance (session only): theme={} colors={} icons={}",
+                    self.options.theme.as_str(),
+                    self.options.colors.as_str(),
+                    self.options.icons.as_str()
+                );
+                self.status_is_error = false;
+                self.geometry_valid = false;
+                return;
+            }
+
+            let target_path = self
+                .config_path
+                .clone()
+                .or_else(config::default_config_path);
+            if let Some(path) = target_path {
+                let cfg = UserConfig {
+                    options: self.options,
+                    host: if self.host_display == "unix:///var/run/docker.sock" {
+                        None
+                    } else {
+                        Some(self.host_display.clone())
+                    },
+                };
+                match config::save_atomic(&path, &cfg) {
+                    Ok(()) => {
+                        self.status_message = format!(
+                            "Saved appearance to {}",
+                            sanitize_untrusted_text(&path.display().to_string())
+                        );
+                        self.status_is_error = false;
+                        self.geometry_valid = false;
+                        return;
+                    }
+                    Err(err) => {
+                        draft.error = Some(sanitize_untrusted_text(&err));
+                        self.status_message = format!("Config save failed: {}", err);
+                        self.status_is_error = true;
+                        self.modal = Modal::Appearance(draft);
+                        return;
+                    }
+                }
+            } else {
+                self.status_message = format!(
+                    "Applied appearance (no config path): theme={} colors={} icons={}",
+                    self.options.theme.as_str(),
+                    self.options.colors.as_str(),
+                    self.options.icons.as_str()
+                );
+                self.status_is_error = false;
+                self.geometry_valid = false;
+                return;
+            }
+        }
+
+        self.modal = Modal::Appearance(draft);
+    }
+
+    fn handle_pull_modal_key(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Esc {
+            self.modal = Modal::None;
+            self.geometry_valid = false;
+            return;
+        }
+        if key.code == KeyCode::F(1) {
+            self.open_help(Some(Modal::PullImage));
+            return;
+        }
+        if input_modal_rect(self.current_terminal_area()).is_none() {
+            return;
+        }
+
+        if key.code == KeyCode::Enter {
+            let reference = self.pull_field.text().trim().to_string();
+            if reference.is_empty() {
+                self.status_message = "Image reference cannot be empty".to_string();
+                self.status_is_error = true;
+                return;
+            }
+            let task_id = self.alloc_task_id();
+            let safe_ref = sanitize_untrusted_text(&reference);
+            self.tasks.insert(
+                0,
+                BackgroundTask {
+                    id: task_id,
+                    title: format!("Pull {safe_ref}"),
+                    status: TaskStatus::Running,
+                    progress_percent: Some(0),
+                    layers: Vec::new(),
+                    last_output: "Queued pull request...".to_string(),
+                },
+            );
+            self.task_selected = 0;
+            self.send_cmd(BackendCommand::PullImage { reference, task_id });
+            self.pull_field.clear();
+            self.modal = Modal::None;
+            self.geometry_valid = false;
+            self.status_message = format!("Pulling image '{safe_ref}'...");
+            self.status_is_error = false;
+            return;
+        }
+
+        handle_field_key(&mut self.pull_field, key);
+    }
+
+    fn handle_compose_menu_key(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Esc {
+            self.modal = Modal::None;
+            self.geometry_valid = false;
+            return;
+        }
+        if key.code == KeyCode::F(1) {
+            let current = std::mem::replace(&mut self.modal, Modal::None);
+            self.open_help(Some(current));
+            return;
+        }
+
+        let Modal::ComposeMenu {
+            project,
+            working_dir,
+            config_files,
+            mut selected,
+        } = std::mem::replace(&mut self.modal, Modal::None)
+        else {
+            return;
+        };
+
+        const COMPOSE_MENU_LEN: usize = 5;
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                selected = if selected == 0 {
+                    COMPOSE_MENU_LEN - 1
+                } else {
+                    selected - 1
+                };
+                self.modal = Modal::ComposeMenu {
+                    project,
+                    working_dir,
+                    config_files,
+                    selected,
+                };
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                selected = (selected + 1) % COMPOSE_MENU_LEN;
+                self.modal = Modal::ComposeMenu {
+                    project,
+                    working_dir,
+                    config_files,
+                    selected,
+                };
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                self.geometry_valid = false;
+                match selected {
+                    0 => {
+                        self.send_cmd(BackendCommand::RunCompose {
+                            project: project.clone(),
+                            working_dir,
+                            config_files,
+                            action: ComposeAction::Up,
+                        });
+                        self.status_message = format!("Running docker compose up -d ({project})...");
+                        self.status_is_error = false;
+                    }
+                    1 => {
+                        self.send_cmd(BackendCommand::RunCompose {
+                            project: project.clone(),
+                            working_dir,
+                            config_files,
+                            action: ComposeAction::Restart,
+                        });
+                        self.status_message =
+                            format!("Running docker compose restart ({project})...");
+                        self.status_is_error = false;
+                    }
+                    2 => {
+                        self.send_cmd(BackendCommand::RunCompose {
+                            project: project.clone(),
+                            working_dir,
+                            config_files,
+                            action: ComposeAction::Pull,
+                        });
+                        self.status_message = format!("Running docker compose pull ({project})...");
+                        self.status_is_error = false;
+                    }
+                    3 => {
+                        self.send_cmd(BackendCommand::RunCompose {
+                            project: project.clone(),
+                            working_dir,
+                            config_files,
+                            action: ComposeAction::Build,
+                        });
+                        self.status_message =
+                            format!("Running docker compose build ({project})...");
+                        self.status_is_error = false;
+                    }
+                    _ => {
+                        // Compose Down is destructive -> gate via ConfirmDialog (Cancel focused!).
+                        let safe_proj = sanitize_untrusted_text(&project);
+                        self.modal = Modal::ConfirmDestructive(ConfirmDialog::new(
+                            "Confirm Compose Down",
+                            format!(
+                                "Stop and remove containers & networks for compose project '{safe_proj}'? Press [v] to toggle volume removal (-v, off by default)."
+                            ),
+                            TargetId::ComposeProject {
+                                project,
+                                working_dir,
+                                config_files,
+                            },
+                            DestructiveKind::ComposeDown {
+                                remove_volumes: false,
+                            },
+                        ));
+                    }
+                }
+            }
+            _ => {
+                self.modal = Modal::ComposeMenu {
+                    project,
+                    working_dir,
+                    config_files,
+                    selected,
+                };
+            }
+        }
+    }
+
+    fn handle_filter_key(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Esc {
+            self.filter_editing = false;
+            return;
+        }
+        if key.code == KeyCode::Enter {
+            self.logs.set_filter(self.filter_field.text());
+            self.filter_editing = false;
+            return;
+        }
+        if key.code == KeyCode::F(1) {
+            self.open_help(None);
+            return;
+        }
+        if handle_field_key(&mut self.filter_field, key) {
+            self.logs.set_filter(self.filter_field.text());
+        }
+    }
+
+    fn handle_explorer_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                if self.explorer_selected > 0 {
+                    self.explorer_selected -= 1;
+                    self.geometry_valid = false;
+                    self.ensure_explorer_selection_visible();
+                    self.sync_selection_from_explorer();
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if self.explorer_selected + 1 < self.explorer_items.len() {
+                    self.explorer_selected += 1;
+                    self.geometry_valid = false;
+                    self.ensure_explorer_selection_visible();
+                    self.sync_selection_from_explorer();
+                }
+            }
+            KeyCode::PageUp => {
+                let step = self.pane_viewport_rows(PaneId::Explorer);
+                let next = self.explorer_selected.saturating_sub(step);
+                if next != self.explorer_selected {
+                    self.explorer_selected = next;
+                    self.geometry_valid = false;
+                    self.ensure_explorer_selection_visible();
+                    self.sync_selection_from_explorer();
+                }
+            }
+            KeyCode::PageDown => {
+                if !self.explorer_items.is_empty() {
+                    let step = self.pane_viewport_rows(PaneId::Explorer);
+                    let next = self
+                        .explorer_selected
+                        .saturating_add(step)
+                        .min(self.explorer_items.len() - 1);
+                    if next != self.explorer_selected {
+                        self.explorer_selected = next;
+                        self.geometry_valid = false;
+                        self.ensure_explorer_selection_visible();
+                        self.sync_selection_from_explorer();
+                    }
+                }
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                if self.explorer_selected != 0 {
+                    self.explorer_selected = 0;
+                    self.geometry_valid = false;
+                }
+                self.ensure_explorer_selection_visible();
+                self.sync_selection_from_explorer();
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                if !self.explorer_items.is_empty() {
+                    let last = self.explorer_items.len() - 1;
+                    if self.explorer_selected != last {
+                        self.explorer_selected = last;
+                        self.geometry_valid = false;
+                    }
+                    self.ensure_explorer_selection_visible();
+                    self.sync_selection_from_explorer();
+                }
+            }
+            KeyCode::Right => {
+                if let Some(item) = self.explorer_items.get(self.explorer_selected).cloned() {
+                    match item {
+                        ExplorerItem::ComposeHeader { project, expanded, .. } if !expanded => {
+                            self.expanded_projects.insert(project);
+                            self.rebuild_explorer_items();
+                            self.geometry_valid = false;
+                        }
+                        ExplorerItem::StandaloneHeader { expanded, .. } if !expanded => {
+                            self.standalone_expanded = true;
+                            self.rebuild_explorer_items();
+                            self.geometry_valid = false;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            KeyCode::Left => {
+                if let Some(item) = self.explorer_items.get(self.explorer_selected).cloned() {
+                    match item {
+                        ExplorerItem::ComposeHeader { project, expanded, .. } if expanded => {
+                            self.expanded_projects.remove(&project);
+                            self.rebuild_explorer_items();
+                            self.geometry_valid = false;
+                        }
+                        ExplorerItem::StandaloneHeader { expanded, .. } if expanded => {
+                            self.standalone_expanded = false;
+                            self.rebuild_explorer_items();
+                            self.geometry_valid = false;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            KeyCode::Char(' ') | KeyCode::Enter => {
+                if let Some(item) = self.explorer_items.get(self.explorer_selected).cloned() {
+                    match item {
+                        ExplorerItem::ComposeHeader { project, .. } => {
+                            if !self.expanded_projects.remove(&project) {
+                                self.expanded_projects.insert(project);
+                            }
+                            self.rebuild_explorer_items();
+                            self.geometry_valid = false;
+                        }
+                        ExplorerItem::StandaloneHeader { .. } => {
+                            self.standalone_expanded = !self.standalone_expanded;
+                            self.rebuild_explorer_items();
+                            self.geometry_valid = false;
+                        }
+                        ExplorerItem::Container(c) => {
+                            self.select_container(Some(c.id));
+                            if key.code == KeyCode::Enter {
+                                self.focused_pane = PaneId::LogsInspector;
+                                self.geometry_valid = false;
+                            }
+                        }
+                    }
+                }
+            }
+            KeyCode::Char('s') => self.trigger_explorer_start(),
+            KeyCode::Char('x') | KeyCode::Char('S') => self.trigger_explorer_stop(),
+            KeyCode::Char('r') => self.trigger_explorer_restart(),
+            KeyCode::Char('u') => self.trigger_explorer_pause_unpause(),
+            KeyCode::Char('K') => {
+                if let Some(c) = self.selected_explorer_container() {
+                    let safe_name = sanitize_untrusted_text(&c.name);
+                    let short = sanitize_untrusted_text(&c.short_id);
+                    self.modal = Modal::ConfirmDestructive(ConfirmDialog::new(
+                        "Confirm Kill Container (SIGKILL)",
+                        format!("Immediately kill container '{safe_name}' ({short}) with SIGKILL?"),
+                        TargetId::Container {
+                            id: c.id,
+                            name: safe_name,
+                        },
+                        DestructiveKind::KillContainer,
+                    ));
+                    self.geometry_valid = false;
+                }
+            }
+            KeyCode::Char('d') | KeyCode::Delete => {
+                if let Some(c) = self.selected_explorer_container() {
+                    let safe_name = sanitize_untrusted_text(&c.name);
+                    let short = sanitize_untrusted_text(&c.short_id);
+                    let running_note = if c.state.eq_ignore_ascii_case("running") {
+                        " Container is currently running and will be force-removed."
+                    } else {
+                        ""
+                    };
+                    self.modal = Modal::ConfirmDestructive(ConfirmDialog::new(
+                        "Confirm Remove Container",
+                        format!(
+                            "Remove container '{safe_name}' ({short})?{running_note} Press [v] to toggle anonymous volume removal."
+                        ),
+                        TargetId::Container {
+                            id: c.id,
+                            name: safe_name,
+                        },
+                        DestructiveKind::RemoveContainer {
+                            remove_volumes: false,
+                        },
+                    ));
+                    self.geometry_valid = false;
+                }
+            }
+            KeyCode::Char('c') => {
+                if let Some((project, working_dir, config_files)) = self.selected_compose_context() {
+                    self.modal = Modal::ComposeMenu {
+                        project,
+                        working_dir,
+                        config_files,
+                        selected: 0,
+                    };
+                    self.geometry_valid = false;
+                } else {
+                    self.status_message =
+                        "Selected item does not belong to a Docker Compose project".to_string();
+                    self.status_is_error = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_logs_inspector_key(&mut self, key: KeyEvent) {
+        if is_ctrl_char(key, 'l') {
+            self.logs.push_clear_marker("cleared");
+            self.status_message = "Inserted local log clear marker".to_string();
+            self.status_is_error = false;
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            match key.code {
+                KeyCode::Left => {
+                    self.inspector_tab = self.inspector_tab.prev();
+                    self.geometry_valid = false;
+                    return;
+                }
+                KeyCode::Right => {
+                    self.inspector_tab = self.inspector_tab.next();
+                    self.geometry_valid = false;
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        match key.code {
+            KeyCode::Char('[') => {
+                self.inspector_tab = self.inspector_tab.prev();
+                self.geometry_valid = false;
+            }
+            KeyCode::Char(']') => {
+                self.inspector_tab = self.inspector_tab.next();
+                self.geometry_valid = false;
+            }
+            KeyCode::Char('f') => {
+                self.logs.toggle_follow();
+                self.status_message = format!(
+                    "Log follow mode: {}",
+                    if self.logs.follow_tail { "ON" } else { "OFF" }
+                );
+                self.status_is_error = false;
+            }
+            KeyCode::Char('j') => {
+                self.logs.toggle_json();
+                self.status_message = format!(
+                    "JSON pretty-print: {}",
+                    if self.logs.json_pretty { "ON" } else { "OFF" }
+                );
+                self.status_is_error = false;
+            }
+            KeyCode::Char('w') => {
+                self.logs.toggle_wrap();
+                self.status_message = format!(
+                    "Word wrap: {}",
+                    if self.logs.word_wrap { "ON" } else { "OFF" }
+                );
+                self.status_is_error = false;
+            }
+            KeyCode::Char('t') => {
+                self.logs.toggle_timestamps();
+                self.status_message = format!(
+                    "Log timestamps: {}",
+                    if self.logs.show_timestamps { "ON" } else { "OFF" }
+                );
+                self.status_is_error = false;
+            }
+            KeyCode::Char('m') => {
+                self.env_masked = !self.env_masked;
+                self.status_message = format!(
+                    "Sensitive Env masking: {}",
+                    if self.env_masked { "MASKED" } else { "REVEALED" }
+                );
+                self.status_is_error = false;
+            }
+            KeyCode::Char('/') => {
+                self.filter_editing = true;
+            }
+            KeyCode::Up => self.scroll_pane(PaneId::LogsInspector, -1),
+            KeyCode::Down => self.scroll_pane(PaneId::LogsInspector, 1),
+            KeyCode::PageUp => self.scroll_pane(PaneId::LogsInspector, -10),
+            KeyCode::PageDown => self.scroll_pane(PaneId::LogsInspector, 10),
+            KeyCode::Home | KeyCode::Char('g') => match self.inspector_tab {
+                InspectorTab::Logs => {
+                    self.logs.follow_tail = false;
+                    self.logs.scroll_top = 0;
+                }
+                InspectorTab::Env => self.env_scroll = 0,
+                InspectorTab::InspectMounts => self.inspect_scroll = 0,
+            },
+            KeyCode::End | KeyCode::Char('G') => match self.inspector_tab {
+                InspectorTab::Logs => {
+                    self.logs.follow_tail = true;
+                    let total = self.logs.visible_lines().len();
+                    self.logs.scroll_top = total.saturating_sub(1);
+                }
+                InspectorTab::Env => {
+                    self.env_scroll = self.inspect.env_vars.len().saturating_sub(1);
+                }
+                InspectorTab::InspectMounts => {
+                    let lines = self.inspect.raw_json_pretty.lines().count();
+                    self.inspect_scroll = lines.saturating_sub(1);
+                }
+            },
+            KeyCode::Left => {
+                self.logs.horizontal_scroll = self.logs.horizontal_scroll.saturating_sub(4);
+            }
+            KeyCode::Right => {
+                self.logs.horizontal_scroll = self.logs.horizontal_scroll.saturating_add(4);
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_images_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                if self.image_selected > 0 {
+                    self.image_selected -= 1;
+                    self.geometry_valid = false;
+                }
+                self.ensure_image_selection_visible();
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if self.image_selected + 1 < self.images.len() {
+                    self.image_selected += 1;
+                    self.geometry_valid = false;
+                }
+                self.ensure_image_selection_visible();
+            }
+            KeyCode::PageUp => {
+                let step = self.pane_viewport_rows(PaneId::Images);
+                let next = self.image_selected.saturating_sub(step);
+                if next != self.image_selected {
+                    self.image_selected = next;
+                    self.geometry_valid = false;
+                }
+                self.ensure_image_selection_visible();
+            }
+            KeyCode::PageDown => {
+                if !self.images.is_empty() {
+                    let step = self.pane_viewport_rows(PaneId::Images);
+                    let next = self
+                        .image_selected
+                        .saturating_add(step)
+                        .min(self.images.len() - 1);
+                    if next != self.image_selected {
+                        self.image_selected = next;
+                        self.geometry_valid = false;
+                    }
+                    self.ensure_image_selection_visible();
+                }
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                if self.image_selected != 0 {
+                    self.image_selected = 0;
+                    self.geometry_valid = false;
+                }
+                self.ensure_image_selection_visible();
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                if !self.images.is_empty() {
+                    let last = self.images.len() - 1;
+                    if self.image_selected != last {
+                        self.image_selected = last;
+                        self.geometry_valid = false;
+                    }
+                    self.ensure_image_selection_visible();
+                }
+            }
+            KeyCode::Char('d') | KeyCode::Delete => {
+                if let Some(img) = self.images.get(self.image_selected).cloned() {
+                    let safe_tag = sanitize_untrusted_text(&img.repo_tag);
+                    let short = sanitize_untrusted_text(&img.short_id);
+                    let size = format_bytes(img.size_bytes);
+                    self.modal = Modal::ConfirmDestructive(ConfirmDialog::new(
+                        "Confirm Remove Image",
+                        format!("Remove local image '{safe_tag}' ({short}, {size})?"),
+                        TargetId::Image {
+                            id: img.id,
+                            repo_tag: safe_tag,
+                        },
+                        DestructiveKind::RemoveImage,
+                    ));
+                    self.geometry_valid = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_networks_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.networks_scroll = self.networks_scroll.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.networks_scroll = self.networks_scroll.saturating_add(1);
+            }
+            KeyCode::Enter => {
+                if let Some(net) = self.inspect.networks.first() {
+                    self.status_message = format!(
+                        "Network {} ({}) IP={} GW={} MAC={}",
+                        sanitize_untrusted_text(&net.network_name),
+                        sanitize_untrusted_text(&net.driver),
+                        sanitize_untrusted_text(&net.ipv4),
+                        sanitize_untrusted_text(&net.gateway),
+                        sanitize_untrusted_text(&net.mac),
+                    );
+                    self.status_is_error = false;
+                } else if let Some(mnt) = self.inspect.mounts.first() {
+                    self.status_message = format!(
+                        "Mount ({}) {} -> {} [{}]",
+                        sanitize_untrusted_text(&mnt.kind),
+                        sanitize_untrusted_text(&mnt.source),
+                        sanitize_untrusted_text(&mnt.destination),
+                        if mnt.rw { "rw" } else { "ro" },
+                    );
+                    self.status_is_error = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_tasks_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                if self.task_selected > 0 {
+                    self.task_selected -= 1;
+                    self.geometry_valid = false;
+                }
+                self.ensure_task_selection_visible();
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if self.task_selected + 1 < self.tasks.len() {
+                    self.task_selected += 1;
+                    self.geometry_valid = false;
+                }
+                self.ensure_task_selection_visible();
+            }
+            KeyCode::PageUp => {
+                let step = self.pane_viewport_rows(PaneId::TasksPulling);
+                let next = self.task_selected.saturating_sub(step);
+                if next != self.task_selected {
+                    self.task_selected = next;
+                    self.geometry_valid = false;
+                }
+                self.ensure_task_selection_visible();
+            }
+            KeyCode::PageDown => {
+                if !self.tasks.is_empty() {
+                    let step = self.pane_viewport_rows(PaneId::TasksPulling);
+                    let next = self
+                        .task_selected
+                        .saturating_add(step)
+                        .min(self.tasks.len() - 1);
+                    if next != self.task_selected {
+                        self.task_selected = next;
+                        self.geometry_valid = false;
+                    }
+                    self.ensure_task_selection_visible();
+                }
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                if self.task_selected != 0 {
+                    self.task_selected = 0;
+                    self.geometry_valid = false;
+                }
+                self.ensure_task_selection_visible();
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                if !self.tasks.is_empty() {
+                    let last = self.tasks.len() - 1;
+                    if self.task_selected != last {
+                        self.task_selected = last;
+                        self.geometry_valid = false;
+                    }
+                    self.ensure_task_selection_visible();
+                }
+            }
+            KeyCode::Char('x') => {
+                if let Some(task) = self.tasks.get(self.task_selected).cloned()
+                    && task.status == TaskStatus::Running
+                {
+                    let safe_title = sanitize_untrusted_text(&task.title);
+                    self.modal = Modal::ConfirmDestructive(ConfirmDialog::new(
+                        "Confirm Cancel Task",
+                        format!("Cancel running background task '{safe_title}'?"),
+                        TargetId::TaskCancel {
+                            task_id: task.id,
+                            title: safe_title,
+                        },
+                        DestructiveKind::CancelTask,
+                    ));
+                    self.geometry_valid = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    fn open_help(&mut self, return_to: Option<Modal>) {
+        self.help_return = return_to.map(Box::new);
+        self.help_scroll = 0;
+        self.modal = Modal::Help;
+        self.geometry_valid = false;
+    }
+
+    fn open_prune_confirm(&mut self) {
+        let reclaim = format_bytes(self.reclaimable_bytes);
+        self.modal = Modal::ConfirmDestructive(ConfirmDialog::new(
+            "Confirm System / Image Prune",
+            format!(
+                "Prune unused/dangling images, stopped containers, and unused networks? Estimated reclaimable space: {reclaim}."
+            ),
+            TargetId::SystemPrune,
+            DestructiveKind::PruneUnused,
+        ));
+        self.geometry_valid = false;
+    }
+
+    fn open_or_resume_pty(&mut self) {
+        let Some(c) = self
+            .selected_explorer_container()
+            .or_else(|| self.selected_container().cloned())
+        else {
+            self.status_message = "Select a running container first to open Bash PTY".to_string();
+            self.status_is_error = false;
+            return;
+        };
+
+        let (rows, cols) = self.compute_pty_dimensions();
+
+        // Resume existing live PTY session immediately.
+        if let Some(existing) = self.pty_sessions.get_mut(&c.id)
+            && existing.exited.is_none()
+        {
+            existing.minimized = false;
+            existing.resize(rows, cols);
+            let cid = c.id.clone();
+            self.active_pty_container = Some(cid.clone());
+            self.modal = Modal::PtyBash {
+                container_id: cid.clone(),
+            };
+            self.send_cmd(BackendCommand::ResizePty {
+                container_id: cid,
+                rows,
+                cols,
+            });
+            self.status_message = format!(
+                "Resumed Floating Bash Terminal: {}",
+                sanitize_untrusted_text(&c.name)
+            );
+            self.status_is_error = false;
+            self.geometry_valid = false;
+            return;
+        }
+
+        if !c.state.eq_ignore_ascii_case("running") {
+            self.status_message = format!(
+                "Container '{}' is {} — must be running to open Bash PTY",
+                sanitize_untrusted_text(&c.name),
+                sanitize_untrusted_text(&c.state)
+            );
+            self.status_is_error = true;
+            return;
+        }
+
+        // Enforce maximum simultaneous PTY sessions by pruning exited entries first.
+        if self.pty_sessions.len() >= MAX_PTY_SESSIONS {
+            self.pty_sessions.retain(|_, s| s.exited.is_none());
+        }
+        if self.pty_sessions.len() >= MAX_PTY_SESSIONS {
+            self.status_message = format!(
+                "Maximum {MAX_PTY_SESSIONS} concurrent PTY sessions reached; close an existing shell first"
+            );
+            self.status_is_error = true;
+            return;
+        }
+
+        let safe_name = sanitize_untrusted_text(&c.name);
+        let mut session = PtySessionState::new(
+            c.id.clone(),
+            safe_name.clone(),
+            "/bin/bash".to_string(),
+            rows,
+            cols,
+        );
+        if self.cmd_tx.is_none() {
+            session.process_bytes(
+                format!(
+                    "root@{}# [offline preview — connect Docker daemon for live exec]\r\n",
+                    sanitize_untrusted_text(&c.short_id)
+                )
+                .as_bytes(),
+            );
+        }
+        self.pty_sessions.insert(c.id.clone(), session);
+        self.active_pty_container = Some(c.id.clone());
+        self.modal = Modal::PtyBash {
+            container_id: c.id.clone(),
+        };
+        self.send_cmd(BackendCommand::OpenPty {
+            container_id: c.id,
+            container_name: safe_name.clone(),
+            rows,
+            cols,
+        });
+        self.status_message = format!("Opening Floating Bash Terminal for '{safe_name}'...");
+        self.status_is_error = false;
+        self.geometry_valid = false;
+    }
+
+    fn compute_pty_dimensions(&self) -> (u16, u16) {
+        if let Some(modal_rect) = floating_pty_modal_rect(self.current_terminal_area()) {
+            let vp = inner(modal_rect);
+            (vp.height.max(1), vp.width.max(1))
+        } else {
+            (16, 80)
+        }
+    }
+
+    fn trigger_explorer_start(&mut self) {
+        if let Some(item) = self.explorer_items.get(self.explorer_selected).cloned() {
+            match item {
+                ExplorerItem::Container(c) => {
+                    let safe = sanitize_untrusted_text(&c.name);
+                    self.send_cmd(BackendCommand::ContainerLifecycle {
+                        container_id: c.id,
+                        action: LifecycleAction::Start,
+                    });
+                    self.status_message = format!("Starting container '{safe}'...");
+                    self.status_is_error = false;
+                }
+                ExplorerItem::ComposeHeader {
+                    project,
+                    working_dir,
+                    ..
+                } => {
+                    let config_files = self.find_compose_config_files(&project);
+                    let safe = sanitize_untrusted_text(&project);
+                    self.send_cmd(BackendCommand::RunCompose {
+                        project,
+                        working_dir,
+                        config_files,
+                        action: ComposeAction::Up,
+                    });
+                    self.status_message = format!("Starting compose project '{safe}'...");
+                    self.status_is_error = false;
+                }
+                ExplorerItem::StandaloneHeader { .. } => {}
+            }
+        }
+    }
+
+    fn trigger_explorer_stop(&mut self) {
+        if let Some(item) = self.explorer_items.get(self.explorer_selected).cloned() {
+            match item {
+                ExplorerItem::Container(c) => {
+                    let safe = sanitize_untrusted_text(&c.name);
+                    self.send_cmd(BackendCommand::ContainerLifecycle {
+                        container_id: c.id,
+                        action: LifecycleAction::Stop,
+                    });
+                    self.status_message = format!("Stopping container '{safe}'...");
+                    self.status_is_error = false;
+                }
+                ExplorerItem::ComposeHeader { project, .. } => {
+                    let ids: Vec<String> = self
+                        .containers
+                        .iter()
+                        .filter(|c| c.compose_project.as_deref() == Some(project.as_str()))
+                        .map(|c| c.id.clone())
+                        .collect();
+                    for id in ids {
+                        self.send_cmd(BackendCommand::ContainerLifecycle {
+                            container_id: id,
+                            action: LifecycleAction::Stop,
+                        });
+                    }
+                    self.status_message = format!(
+                        "Stopping containers in compose project '{}'...",
+                        sanitize_untrusted_text(&project)
+                    );
+                    self.status_is_error = false;
+                }
+                ExplorerItem::StandaloneHeader { .. } => {}
+            }
+        }
+    }
+
+    fn trigger_explorer_restart(&mut self) {
+        if let Some(item) = self.explorer_items.get(self.explorer_selected).cloned() {
+            match item {
+                ExplorerItem::Container(c) => {
+                    let safe = sanitize_untrusted_text(&c.name);
+                    self.send_cmd(BackendCommand::ContainerLifecycle {
+                        container_id: c.id,
+                        action: LifecycleAction::Restart,
+                    });
+                    self.status_message = format!("Restarting container '{safe}'...");
+                    self.status_is_error = false;
+                }
+                ExplorerItem::ComposeHeader {
+                    project,
+                    working_dir,
+                    ..
+                } => {
+                    let config_files = self.find_compose_config_files(&project);
+                    let safe = sanitize_untrusted_text(&project);
+                    self.send_cmd(BackendCommand::RunCompose {
+                        project,
+                        working_dir,
+                        config_files,
+                        action: ComposeAction::Restart,
+                    });
+                    self.status_message = format!("Restarting compose project '{safe}'...");
+                    self.status_is_error = false;
+                }
+                ExplorerItem::StandaloneHeader { .. } => {}
+            }
+        }
+    }
+
+    fn trigger_explorer_pause_unpause(&mut self) {
+        if let Some(c) = self.selected_explorer_container() {
+            let is_paused = c.state.eq_ignore_ascii_case("paused");
+            let action = if is_paused {
+                LifecycleAction::Unpause
+            } else {
+                LifecycleAction::Pause
+            };
+            let verb = if is_paused { "Unpausing" } else { "Pausing" };
+            let safe = sanitize_untrusted_text(&c.name);
+            self.send_cmd(BackendCommand::ContainerLifecycle {
+                container_id: c.id,
+                action,
+            });
+            self.status_message = format!("{verb} container '{safe}'...");
+            self.status_is_error = false;
+        }
+    }
+
+    fn selected_explorer_container(&self) -> Option<ContainerSummary> {
+        match self.explorer_items.get(self.explorer_selected) {
+            Some(ExplorerItem::Container(c)) => Some(c.clone()),
+            _ => None,
+        }
+    }
+
+    fn selected_compose_context(&self) -> Option<(String, Option<String>, Option<String>)> {
+        match self.explorer_items.get(self.explorer_selected) {
+            Some(ExplorerItem::ComposeHeader {
+                project,
+                working_dir,
+                ..
+            }) => Some((
+                project.clone(),
+                working_dir.clone(),
+                self.find_compose_config_files(project),
+            )),
+            Some(ExplorerItem::Container(c)) => c.compose_project.as_ref().map(|project| {
+                (
+                    project.clone(),
+                    c.compose_working_dir.clone(),
+                    c.compose_config_files.clone(),
+                )
+            }),
+            _ => None,
+        }
+    }
+
+    fn find_compose_config_files(&self, project: &str) -> Option<String> {
+        self.containers
+            .iter()
+            .find(|c| c.compose_project.as_deref() == Some(project))
+            .and_then(|c| c.compose_config_files.clone())
+    }
+
+    fn rebuild_explorer_items(&mut self) {
+        self.explorer_items = group_containers(
+            &self.containers,
+            &self.expanded_projects,
+            self.standalone_expanded,
+        );
+        if self.explorer_selected >= self.explorer_items.len() {
+            self.explorer_selected = self.explorer_items.len().saturating_sub(1);
+        }
+        self.ensure_explorer_selection_visible();
+    }
+
+    fn sync_selection_from_explorer(&mut self) {
+        if let Some(ExplorerItem::Container(c)) =
+            self.explorer_items.get(self.explorer_selected).cloned()
+        {
+            if self.selected_container_id.as_deref() != Some(c.id.as_str()) {
+                self.select_container(Some(c.id));
+            }
+        }
+    }
+
+    fn reconcile_selected_container_after_snapshot(&mut self) {
+        let still_exists = self
+            .selected_container_id
+            .as_deref()
+            .is_some_and(|id| self.containers.iter().any(|c| c.id == id));
+
+        if !still_exists {
+            let first_visible = self
+                .explorer_items
+                .iter()
+                .enumerate()
+                .find_map(|(idx, item)| match item {
+                    ExplorerItem::Container(c) => Some((idx, c.id.clone())),
+                    _ => None,
+                });
+
+            if let Some((idx, id)) = first_visible {
+                self.explorer_selected = idx;
+                self.ensure_explorer_selection_visible();
+                self.select_container(Some(id));
+            } else if let Some(first) = self.containers.first().map(|c| c.id.clone()) {
+                self.select_container(Some(first));
+            } else if self.selected_container_id.is_some() {
+                self.select_container(None);
+            }
+        }
+    }
+
+    fn pane_viewport_rows(&self, pane: PaneId) -> usize {
+        let geom = if self.geometry_valid {
+            self.geometry
+        } else {
+            None
+        }
+        .unwrap_or_else(|| {
+            compute_bento_geometry(
+                self.current_terminal_area(),
+                self.ratios,
+                self.focused_pane,
+                self.zoomed_pane,
+            )
+        });
+        let Some(rect) = geom.pane_rect(pane) else {
+            return 1;
+        };
+        let inside = inner(rect);
+        let rows_height = match pane {
+            PaneId::TasksPulling if inside.height >= 2 => inside.height - 1,
+            PaneId::LogsInspector => inside.height.saturating_sub(1),
+            _ => inside.height,
+        };
+        usize::from(rows_height).max(1)
+    }
+
+    fn ensure_image_selection_visible(&mut self) {
+        let total = self.images.len();
+        let view_h = self.pane_viewport_rows(PaneId::Images);
+        let prev_scroll = self.image_scroll;
+        let max_scroll = total.saturating_sub(view_h);
+        self.image_scroll = self.image_scroll.min(max_scroll);
+        if self.image_selected < self.image_scroll {
+            self.image_scroll = self.image_selected;
+        } else if self.image_selected >= self.image_scroll + view_h {
+            self.image_scroll = self.image_selected + 1 - view_h;
+        }
+        if self.image_scroll != prev_scroll {
+            self.geometry_valid = false;
+        }
+    }
+
+    fn ensure_explorer_selection_visible(&mut self) {
+        let total = self.explorer_items.len();
+        let view_h = self.pane_viewport_rows(PaneId::Explorer);
+        let prev_scroll = self.explorer_scroll;
+        let max_scroll = total.saturating_sub(view_h);
+        self.explorer_scroll = self.explorer_scroll.min(max_scroll);
+        if self.explorer_selected < self.explorer_scroll {
+            self.explorer_scroll = self.explorer_selected;
+        } else if self.explorer_selected >= self.explorer_scroll + view_h {
+            self.explorer_scroll = self.explorer_selected + 1 - view_h;
+        }
+        if self.explorer_scroll != prev_scroll {
+            self.geometry_valid = false;
+        }
+    }
+
+    fn ensure_task_selection_visible(&mut self) {
+        let total = self.tasks.len();
+        let view_h = self.pane_viewport_rows(PaneId::TasksPulling);
+        let prev_scroll = self.task_scroll;
+        let max_scroll = total.saturating_sub(view_h);
+        self.task_scroll = self.task_scroll.min(max_scroll);
+        if self.task_selected < self.task_scroll {
+            self.task_scroll = self.task_selected;
+        } else if self.task_selected >= self.task_scroll + view_h {
+            self.task_scroll = self.task_selected + 1 - view_h;
+        }
+        while self.task_scroll < self.task_selected && self.task_scroll < max_scroll {
+            let used_rows: usize = self.tasks[self.task_scroll..=self.task_selected]
+                .iter()
+                .map(|t| if t.progress_percent.is_some() { 2 } else { 1 })
+                .sum();
+            if used_rows <= view_h {
+                break;
+            }
+            self.task_scroll += 1;
+        }
+        if self.task_scroll != prev_scroll {
+            self.geometry_valid = false;
+        }
+    }
+
+    fn select_container(&mut self, container_id: Option<String>) {
+        self.selection_gen = self.selection_gen.wrapping_add(1);
+        self.selected_container_id = container_id.clone();
+
+        // Reset per-container telemetry models immediately for instant visual feedback.
+        self.stats = ContainerStatsModel {
+            current: ContainerStatsSnapshot::default(),
+            cpu_history: VecDeque::new(),
+            mem_history: VecDeque::new(),
+        };
+        self.logs.clear();
+        self.inspect = ContainerInspectDetail::default();
+        self.env_scroll = 0;
+        self.inspect_scroll = 0;
+        self.networks_scroll = 0;
+
+        self.send_cmd(BackendCommand::SelectContainer {
+            container_id,
+            generation: self.selection_gen,
+        });
+    }
+
+    fn record_stats_sample(&mut self, sample: ContainerStatsSnapshot) {
+        if self.stats.cpu_history.len() >= STATS_HISTORY_LIMIT {
+            self.stats.cpu_history.pop_front();
+        }
+        self.stats.cpu_history.push_back(sample.cpu_percent);
+        if self.stats.mem_history.len() >= STATS_HISTORY_LIMIT {
+            self.stats.mem_history.pop_front();
+        }
+        self.stats.mem_history.push_back(sample.mem_percent);
+        self.stats.current = sample;
+    }
+
+    fn scroll_pane(&mut self, pane: PaneId, delta: isize) {
+        let step = delta.unsigned_abs();
+        let view_h = self.pane_viewport_rows(pane);
+        match pane {
+            PaneId::Explorer => {
+                let prev = self.explorer_scroll;
+                let max_off = self.explorer_items.len().saturating_sub(view_h);
+                if delta < 0 {
+                    self.explorer_scroll = self.explorer_scroll.min(max_off).saturating_sub(step);
+                } else {
+                    self.explorer_scroll = self.explorer_scroll.saturating_add(step).min(max_off);
+                }
+                if self.explorer_scroll != prev {
+                    self.geometry_valid = false;
+                }
+            }
+            PaneId::LogsInspector => match self.inspector_tab {
+                InspectorTab::Logs => {
+                    let max_off = self.logs.visible_lines().len().saturating_sub(view_h);
+                    if delta < 0 {
+                        self.logs.follow_tail = false;
+                        self.logs.scroll_top =
+                            self.logs.scroll_top.min(max_off).saturating_sub(step);
+                    } else {
+                        self.logs.scroll_top =
+                            self.logs.scroll_top.saturating_add(step).min(max_off);
+                    }
+                }
+                InspectorTab::Env => {
+                    let max_off = self.inspect.env_vars.len().saturating_sub(view_h);
+                    if delta < 0 {
+                        self.env_scroll = self.env_scroll.min(max_off).saturating_sub(step);
+                    } else {
+                        self.env_scroll = self.env_scroll.saturating_add(step).min(max_off);
+                    }
+                }
+                InspectorTab::InspectMounts => {
+                    let max_off = self
+                        .inspect
+                        .raw_json_pretty
+                        .lines()
+                        .count()
+                        .saturating_sub(view_h);
+                    if delta < 0 {
+                        self.inspect_scroll =
+                            self.inspect_scroll.min(max_off).saturating_sub(step);
+                    } else {
+                        self.inspect_scroll =
+                            self.inspect_scroll.saturating_add(step).min(max_off);
+                    }
+                }
+            },
+            PaneId::Images => {
+                let prev = self.image_scroll;
+                let max_off = self.images.len().saturating_sub(view_h);
+                if delta < 0 {
+                    self.image_scroll = self.image_scroll.min(max_off).saturating_sub(step);
+                } else {
+                    self.image_scroll = self.image_scroll.saturating_add(step).min(max_off);
+                }
+                if self.image_scroll != prev {
+                    self.geometry_valid = false;
+                }
+            }
+            PaneId::NetworksMounts => {
+                let total = self.inspect.networks.len() + self.inspect.mounts.len();
+                let max_off = total.saturating_sub(view_h);
+                if delta < 0 {
+                    self.networks_scroll = self.networks_scroll.min(max_off).saturating_sub(step);
+                } else {
+                    self.networks_scroll = self.networks_scroll.saturating_add(step).min(max_off);
+                }
+            }
+            PaneId::TasksPulling => {
+                let prev = self.task_scroll;
+                let max_off = self.tasks.len().saturating_sub(view_h);
+                if delta < 0 {
+                    self.task_scroll = self.task_scroll.min(max_off).saturating_sub(step);
+                } else {
+                    self.task_scroll = self.task_scroll.saturating_add(step).min(max_off);
+                }
+                if self.task_scroll != prev {
+                    self.geometry_valid = false;
+                }
+            }
+            PaneId::LiveStats => {}
+        }
+    }
+
+    fn alloc_task_id(&mut self) -> u64 {
+        let id = self.next_task_id;
+        self.next_task_id = self.next_task_id.wrapping_add(1).max(1);
+        id
+    }
+
+    fn send_cmd(&self, cmd: BackendCommand) {
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.try_send(cmd);
+        }
+    }
+
+    fn request_quit(&mut self) {
+        // Close all active PTY sessions cleanly before shutting down backend.
+        let pty_ids: Vec<String> = self.pty_sessions.keys().cloned().collect();
+        for cid in pty_ids {
+            self.send_cmd(BackendCommand::ClosePty { container_id: cid });
+        }
+        self.send_cmd(BackendCommand::Shutdown);
+        self.should_quit = true;
+    }
+}
+
+fn is_ctrl_char(key: KeyEvent, expected: char) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT)
+        && match key.code {
+            KeyCode::Char(c) => c.eq_ignore_ascii_case(&expected),
+            _ => false,
+        }
+}
+
+fn handle_field_key(field: &mut Field, key: KeyEvent) -> bool {
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+
+    if ctrl && !alt {
+        match key.code {
+            KeyCode::Char('a') | KeyCode::Char('A') => {
+                field.select_all();
+                return false;
+            }
+            KeyCode::Char('u') | KeyCode::Char('U') => {
+                let changed = !field.text().is_empty();
+                field.clear();
+                return changed;
+            }
+            KeyCode::Char('z') | KeyCode::Char('Z') => return field.undo(),
+            KeyCode::Char('y') | KeyCode::Char('Y') => return field.redo(),
+            _ => return false,
+        }
+    }
+
+    match key.code {
+        KeyCode::Left => {
+            field.move_left(shift);
+            false
+        }
+        KeyCode::Right => {
+            field.move_right(shift);
+            false
+        }
+        KeyCode::Home => {
+            field.move_home(shift);
+            false
+        }
+        KeyCode::End => {
+            field.move_end(shift);
+            false
+        }
+        KeyCode::Backspace => field.backspace(),
+        KeyCode::Delete => field.delete(),
+        KeyCode::Char(ch) if !alt => field.insert_char(ch),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tokio::sync::mpsc;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn bento_navigation_numbers_tab_and_zoom() {
+        let mut app = App::new(Options::default(), None, true, None, None).with_demo_data();
+        assert_eq!(app.focused_pane, PaneId::Explorer);
+
+        app.handle_key(key(KeyCode::Char('3')));
+        assert_eq!(app.focused_pane, PaneId::LogsInspector);
+
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.focused_pane, PaneId::Images);
+
+        app.handle_key(key(KeyCode::BackTab));
+        assert_eq!(app.focused_pane, PaneId::LogsInspector);
+
+        app.handle_key(key(KeyCode::Char('6')));
+        assert_eq!(app.focused_pane, PaneId::TasksPulling);
+
+        // Toggle Zoom with 'z' and restore with Esc.
+        app.handle_key(key(KeyCode::Char('z')));
+        assert_eq!(app.zoomed_pane, Some(PaneId::TasksPulling));
+
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.zoomed_pane, None);
+    }
+
+    #[test]
+    fn destructive_confirm_defaults_to_cancel_and_honors_36x8_guard() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut app = App::new(Options::default(), None, true, None, Some(tx)).with_demo_data();
+        app.handle_resize(120, 36);
+
+        // Trigger Remove Container ('d') in Explorer.
+        app.handle_key(key(KeyCode::Char('d')));
+        match &app.modal {
+            Modal::ConfirmDestructive(dlg) => {
+                assert!(
+                    !dlg.focus_confirm,
+                    "destructive confirmation dialog MUST start with Cancel focused"
+                );
+                assert!(matches!(dlg.target, TargetId::Container { .. }));
+            }
+            other => panic!("expected ConfirmDestructive modal, got {other:?}"),
+        }
+
+        // Pressing Enter immediately with default focus MUST cancel without sending Remove!
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.modal, Modal::None);
+        assert!(rx.try_recv().is_err());
+
+        // Re-open dialog, shrink terminal below 36x8, and verify confirmation is blocked!
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_resize(30, 7);
+        app.handle_key(key(KeyCode::Tab));
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Char('y')));
+        // Still open and NO destructive command sent!
+        assert!(matches!(app.modal, Modal::ConfirmDestructive(_)));
+        assert!(rx.try_recv().is_err());
+
+        // Esc still cancels even on tiny screen.
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.modal, Modal::None);
+
+        // Restore size to 120x36, open dialog, move focus to Confirm, press Enter -> executes!
+        app.handle_resize(120, 36);
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Tab));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.modal, Modal::None);
+        let cmd = rx.try_recv().expect("expected remove lifecycle command");
+        assert!(matches!(
+            cmd,
+            BackendCommand::ContainerLifecycle {
+                action: LifecycleAction::Remove {
+                    remove_volumes: false,
+                    ..
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn floating_pty_ctrl_g_hides_and_b_resumes_and_forwards_keys() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut app = App::new(Options::default(), None, true, None, Some(tx)).with_demo_data();
+        app.handle_resize(120, 36);
+
+        // Press 'b' on running container `api-gateway` -> opens Modal::PtyBash.
+        app.handle_key(key(KeyCode::Char('b')));
+        let opened_id = match &app.modal {
+            Modal::PtyBash { container_id } => container_id.clone(),
+            other => panic!("expected Modal::PtyBash, got {other:?}"),
+        };
+        assert!(matches!(rx.try_recv(), Ok(BackendCommand::OpenPty { .. })));
+
+        // Typing 'q' inside PTY must NOT quit TUI; it forwards bytes via PtyInput.
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(!app.should_quit);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(BackendCommand::PtyInput { data, .. }) if data == b"q"
+        ));
+
+        // Pressing Ctrl+G hides/minimizes PTY without closing session.
+        app.handle_key(ctrl('g'));
+        assert_eq!(app.modal, Modal::None);
+        assert!(app.pty_sessions.get(&opened_id).unwrap().minimized);
+        assert_eq!(app.active_pty_count(), 1);
+
+        // Pressing 'b' again resumes the exact same session cleanly.
+        app.handle_key(key(KeyCode::Char('b')));
+        assert_eq!(
+            app.modal,
+            Modal::PtyBash {
+                container_id: opened_id.clone()
+            }
+        );
+        assert!(!app.pty_sessions.get(&opened_id).unwrap().minimized);
+    }
+
+    #[test]
+    fn stale_generation_backend_events_are_discarded() {
+        let mut app = App::new(Options::default(), None, true, None, None).with_demo_data();
+        app.selection_gen = 5;
+        let before_cpu = app.stats.current.cpu_percent;
+        let before_logs = app.logs.visible_lines().len();
+
+        // Stale stats (gen 4 != 5) must be ignored.
+        app.apply_backend_event(BackendEvent::ContainerStatsSample {
+            generation: 4,
+            sample: ContainerStatsSnapshot {
+                cpu_percent: 99.9,
+                ..ContainerStatsSnapshot::default()
+            },
+        });
+        assert!((app.stats.current.cpu_percent - before_cpu).abs() < f64::EPSILON);
+
+        // Stale log line (gen 4 != 5) must be ignored.
+        app.apply_backend_event(BackendEvent::ContainerLogLine {
+            generation: 4,
+            timestamp: None,
+            line: "stale container log".to_string(),
+            is_stderr: false,
+        });
+        assert_eq!(app.logs.visible_lines().len(), before_logs);
+
+        // Matching generation (gen 5 == 5) is applied.
+        app.apply_backend_event(BackendEvent::ContainerStatsSample {
+            generation: 5,
+            sample: ContainerStatsSnapshot {
+                cpu_percent: 42.5,
+                ..ContainerStatsSnapshot::default()
+            },
+        });
+        assert!((app.stats.current.cpu_percent - 42.5).abs() < f64::EPSILON);
+
+        app.apply_backend_event(BackendEvent::ContainerLogLine {
+            generation: 5,
+            timestamp: None,
+            line: "fresh container log".to_string(),
+            is_stderr: false,
+        });
+        assert_eq!(app.logs.visible_lines().len(), before_logs + 1);
+    }
+
+    #[test]
+    fn clean_startup_auto_expands_and_selects_first_live_container() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut app = App::new(Options::default(), None, true, None, Some(tx));
+        assert!(app.containers.is_empty());
+        assert!(app.images.is_empty());
+        assert!(app.tasks.is_empty());
+        assert_eq!(app.selected_container_id, None);
+
+        app.apply_backend_event(BackendEvent::SnapshotUpdated {
+            containers: vec![ContainerSummary {
+                id: "live-cid-001".to_string(),
+                short_id: "live-cid".to_string(),
+                name: "web-live".to_string(),
+                image: "nginx:latest".to_string(),
+                state: "running".to_string(),
+                status: "Up 1 minute".to_string(),
+                healthy_or_zero_exit: true,
+                ports_summary: ":80->80/tcp".to_string(),
+                compose_project: Some("prod-stack".to_string()),
+                compose_service: Some("web".to_string()),
+                compose_working_dir: Some("/srv/prod".to_string()),
+                compose_config_files: Some("/srv/prod/compose.yaml".to_string()),
+            }],
+            images: Vec::new(),
+            reclaimable_bytes: 0,
+        });
+
+        assert!(app.expanded_projects.contains("prod-stack"));
+        assert_eq!(app.selected_container_id.as_deref(), Some("live-cid-001"));
+        assert!(matches!(
+            app.explorer_items.get(app.explorer_selected),
+            Some(ExplorerItem::Container(c)) if c.id == "live-cid-001"
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(BackendCommand::SelectContainer {
+                container_id: Some(ref id),
+                generation: 1,
+            }) if id == "live-cid-001"
+        ));
+    }
+
+    #[test]
+    fn images_arrow_keys_auto_scroll_viewport_up_and_down() {
+        let mut app = App::new(Options::default(), None, true, None, None);
+        app.handle_resize(120, 36);
+        app.images = (0..15)
+            .map(|i| ImageSummary {
+                id: format!("sha256:{i:012}"),
+                short_id: format!("{i:012}"),
+                repo_tag: format!("repo/image-{i:02}:latest"),
+                size_bytes: 10_000_000 * (i as u64 + 1),
+                in_use: false,
+                dangling: false,
+            })
+            .collect();
+        app.focused_pane = PaneId::Images;
+
+        let view_h = app.pane_viewport_rows(PaneId::Images);
+        assert_eq!(view_h, 5, "default bottom_row_height=7 minus 2 borders = 5 rows");
+
+        // Move down through the entire list: selection must always remain within [scroll, scroll + view_h).
+        for expected in 1..15 {
+            app.handle_key(key(KeyCode::Down));
+            assert_eq!(app.image_selected, expected);
+            assert!(
+                app.image_selected >= app.image_scroll
+                    && app.image_selected < app.image_scroll + view_h,
+                "Down step {expected}: selected={} outside [{}..{})",
+                app.image_selected,
+                app.image_scroll,
+                app.image_scroll + view_h
+            );
+        }
+        assert_eq!(app.image_scroll, 15 - view_h);
+
+        // Move back up to top: scroll follows upward as soon as selection crosses top of viewport.
+        for expected in (0..14).rev() {
+            app.handle_key(key(KeyCode::Up));
+            assert_eq!(app.image_selected, expected);
+            assert!(
+                app.image_selected >= app.image_scroll
+                    && app.image_selected < app.image_scroll + view_h,
+                "Up step {expected}: selected={} outside [{}..{})",
+                app.image_selected,
+                app.image_scroll,
+                app.image_scroll + view_h
+            );
+        }
+        assert_eq!(app.image_scroll, 0);
+
+        // PageDown, End, PageUp, Home also keep selection in viewport.
+        app.handle_key(key(KeyCode::PageDown));
+        assert_eq!(app.image_selected, view_h);
+        assert_eq!(app.image_scroll, 1);
+
+        app.handle_key(key(KeyCode::End));
+        assert_eq!(app.image_selected, 14);
+        assert_eq!(app.image_scroll, 15 - view_h);
+
+        app.handle_key(key(KeyCode::PageUp));
+        assert_eq!(app.image_selected, 14 - view_h);
+        assert!(app.image_selected >= app.image_scroll);
+
+        app.handle_key(key(KeyCode::Home));
+        assert_eq!(app.image_selected, 0);
+        assert_eq!(app.image_scroll, 0);
+    }
+}

@@ -1,0 +1,6 @@
+/target/
+/donk
+/config.toml
+.env
+.env.*
+!.env.example
