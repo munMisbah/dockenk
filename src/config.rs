@@ -227,7 +227,10 @@ fn parse(input: &str, path: &Path) -> Result<UserConfig, String> {
             "theme" => {
                 let s = expect_str(path, name, raw)?;
                 cfg.options.theme = s.parse().map_err(|detail| {
-                    format!("invalid configuration {}: `{name}`: {detail}", path.display())
+                    format!(
+                        "invalid configuration {}: `{name}`: {detail}",
+                        path.display()
+                    )
                 })?;
             }
             "colors" | "color" => {
@@ -240,13 +243,19 @@ fn parse(input: &str, path: &Path) -> Result<UserConfig, String> {
                 seen_color_key = true;
                 let s = expect_str(path, name, raw)?;
                 cfg.options.colors = s.parse().map_err(|detail| {
-                    format!("invalid configuration {}: `{name}`: {detail}", path.display())
+                    format!(
+                        "invalid configuration {}: `{name}`: {detail}",
+                        path.display()
+                    )
                 })?;
             }
             "icons" => {
                 let s = expect_str(path, name, raw)?;
                 cfg.options.icons = s.parse().map_err(|detail| {
-                    format!("invalid configuration {}: `{name}`: {detail}", path.display())
+                    format!(
+                        "invalid configuration {}: `{name}`: {detail}",
+                        path.display()
+                    )
                 })?;
             }
             "host" => {
@@ -313,10 +322,7 @@ fn canonical_toml(cfg: &UserConfig) -> Result<String, String> {
         if host.is_empty() || host.chars().any(char::is_control) {
             return Err("refusing to save invalid host URI with control characters".to_string());
         }
-        out.push_str(&format!(
-            "host = \"{}\"\n",
-            escape_toml_basic_string(host)
-        ));
+        out.push_str(&format!("host = \"{}\"\n", escape_toml_basic_string(host)));
     }
     Ok(out)
 }

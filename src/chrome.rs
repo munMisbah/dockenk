@@ -235,11 +235,7 @@ fn bounded(area: Rect) -> Rect {
 }
 
 fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
-    !rect.is_empty()
-        && col >= rect.x
-        && col < rect.right()
-        && row >= rect.y
-        && row < rect.bottom()
+    !rect.is_empty() && col >= rect.x && col < rect.right() && row >= rect.y && row < rect.bottom()
 }
 
 pub fn inner(area: Rect) -> Rect {
@@ -315,7 +311,12 @@ pub fn compute_bento_geometry(
     let dock_h = status_h + helper_h;
     let body_h = area.height.saturating_sub(header_h + dock_h);
     let body = Rect::new(area.x, area.y + header_h, area.width, body_h);
-    let status = Rect::new(area.x, area.bottom().saturating_sub(dock_h), area.width, status_h);
+    let status = Rect::new(
+        area.x,
+        area.bottom().saturating_sub(dock_h),
+        area.width,
+        status_h,
+    );
     let helper = Some(Rect::new(
         area.x,
         area.bottom().saturating_sub(helper_h),
@@ -365,9 +366,7 @@ pub fn compute_bento_geometry(
                 .saturating_sub(min_right + 1)
                 .min(MAX_LEFT_COL_WIDTH)
                 .max(MIN_LEFT_COL_WIDTH);
-            let left_w = ratios
-                .left_col_width
-                .clamp(MIN_LEFT_COL_WIDTH, max_left);
+            let left_w = ratios.left_col_width.clamp(MIN_LEFT_COL_WIDTH, max_left);
 
             let right_x = body.x + left_w + 1;
             let right_w = body.width.saturating_sub(left_w + 1);
@@ -408,9 +407,7 @@ pub fn compute_bento_geometry(
                 .saturating_sub(min_right + 1)
                 .min(MAX_LEFT_COL_WIDTH)
                 .max(MIN_LEFT_COL_WIDTH);
-            let left_w = ratios
-                .left_col_width
-                .clamp(MIN_LEFT_COL_WIDTH, max_left);
+            let left_w = ratios.left_col_width.clamp(MIN_LEFT_COL_WIDTH, max_left);
 
             let right_x = body.x + left_w + 1;
             let right_w = body.width.saturating_sub(left_w + 1);
@@ -464,7 +461,10 @@ pub fn confirm_modal_rect(area: Rect) -> Option<Rect> {
     if area.width < 36 || area.height < 8 {
         return None;
     }
-    let w = 56u16.min(area.width.saturating_sub(2)).max(36).min(area.width);
+    let w = 56u16
+        .min(area.width.saturating_sub(2))
+        .max(36)
+        .min(area.width);
     let h = 10u16
         .min(area.height.saturating_sub(2))
         .max(8)
@@ -477,7 +477,10 @@ pub fn appearance_modal_rect(area: Rect) -> Option<Rect> {
     if area.width < 40 || area.height < 10 {
         return None;
     }
-    let w = 48u16.min(area.width.saturating_sub(2)).max(40).min(area.width);
+    let w = 48u16
+        .min(area.width.saturating_sub(2))
+        .max(40)
+        .min(area.width);
     let h = 12u16
         .min(area.height.saturating_sub(2))
         .max(10)
@@ -490,7 +493,10 @@ pub fn input_modal_rect(area: Rect) -> Option<Rect> {
     if area.width < 40 || area.height < 7 {
         return None;
     }
-    let w = 54u16.min(area.width.saturating_sub(2)).max(40).min(area.width);
+    let w = 54u16
+        .min(area.width.saturating_sub(2))
+        .max(40)
+        .min(area.width);
     let h = 7u16.min(area.height);
     Some(centered_rect(area, w, h))
 }
@@ -516,7 +522,8 @@ mod tests {
     #[test]
     fn full_bento_geometry_120x36_has_all_six_panes_non_overlapping() {
         let area = Rect::new(0, 0, 120, 36);
-        let geom = compute_bento_geometry(area, BentoSplitRatios::default(), PaneId::Explorer, None);
+        let geom =
+            compute_bento_geometry(area, BentoSplitRatios::default(), PaneId::Explorer, None);
 
         assert_eq!(geom.mode, LayoutMode::FullBento);
         assert_eq!(geom.header, Some(Rect::new(0, 0, 120, 3)));
@@ -526,14 +533,20 @@ mod tests {
 
         let panes: Vec<Rect> = PaneId::ALL
             .iter()
-            .map(|&p| geom.pane_rect(p).expect("all 6 panes must exist in FullBento"))
+            .map(|&p| {
+                geom.pane_rect(p)
+                    .expect("all 6 panes must exist in FullBento")
+            })
             .collect();
 
         for (i, a) in panes.iter().enumerate() {
             assert!(!a.is_empty());
             assert_eq!(a.intersection(geom.body), *a);
             for b in panes.iter().skip(i + 1) {
-                assert!(a.intersection(*b).is_empty(), "panes overlap: {a:?} vs {b:?}");
+                assert!(
+                    a.intersection(*b).is_empty(),
+                    "panes overlap: {a:?} vs {b:?}"
+                );
             }
         }
 
@@ -546,14 +559,18 @@ mod tests {
         let exp = geom.explorer.unwrap();
         assert_eq!(geom.pane_at(exp.x + 1, exp.y + 1), Some(PaneId::Explorer));
         let tasks = geom.tasks_pulling.unwrap();
-        assert_eq!(geom.pane_at(tasks.x + 1, tasks.y + 1), Some(PaneId::TasksPulling));
+        assert_eq!(
+            geom.pane_at(tasks.x + 1, tasks.y + 1),
+            Some(PaneId::TasksPulling)
+        );
         assert_eq!(geom.pane_at(div.x, div.y), None);
     }
 
     #[test]
     fn compact_tier1_80x22_uses_compact_bars_and_hides_bottom_row() {
         let area = Rect::new(0, 0, 80, 22);
-        let geom = compute_bento_geometry(area, BentoSplitRatios::default(), PaneId::Explorer, None);
+        let geom =
+            compute_bento_geometry(area, BentoSplitRatios::default(), PaneId::Explorer, None);
 
         assert_eq!(geom.mode, LayoutMode::CompactTier1);
         assert_eq!(geom.header.unwrap().height, 1);
@@ -576,8 +593,12 @@ mod tests {
     #[test]
     fn compact_tier2_50x14_auto_zooms_focused_pane() {
         let area = Rect::new(0, 0, 50, 14);
-        let geom =
-            compute_bento_geometry(area, BentoSplitRatios::default(), PaneId::LogsInspector, None);
+        let geom = compute_bento_geometry(
+            area,
+            BentoSplitRatios::default(),
+            PaneId::LogsInspector,
+            None,
+        );
 
         assert_eq!(geom.mode, LayoutMode::CompactTier2AutoZoom);
         assert_eq!(geom.logs_inspector, Some(geom.body));
@@ -592,7 +613,8 @@ mod tests {
     #[test]
     fn too_small_30x8_returns_guard_mode() {
         let area = Rect::new(0, 0, 30, 8);
-        let geom = compute_bento_geometry(area, BentoSplitRatios::default(), PaneId::Explorer, None);
+        let geom =
+            compute_bento_geometry(area, BentoSplitRatios::default(), PaneId::Explorer, None);
 
         assert_eq!(geom.mode, LayoutMode::TooSmall);
         assert!(geom.header.is_none());

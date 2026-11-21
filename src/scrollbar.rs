@@ -214,7 +214,16 @@ mod tests {
         assert_eq!(buf_nerd[(0, 4)].symbol(), "░");
 
         let mut buf_ascii = Buffer::empty(rail);
-        render_vertical(&mut buf_ascii, rail, 20, 4, 0, false, &theme, IconMode::Ascii);
+        render_vertical(
+            &mut buf_ascii,
+            rail,
+            20,
+            4,
+            0,
+            false,
+            &theme,
+            IconMode::Ascii,
+        );
         assert_eq!(buf_ascii[(0, 0)].symbol(), "#");
         assert_eq!(buf_ascii[(0, 4)].symbol(), ":");
     }

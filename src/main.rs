@@ -1,11 +1,4 @@
-use std::{
-    env,
-    ffi::OsString,
-    io,
-    path::PathBuf,
-    process::ExitCode,
-    time::Duration,
-};
+use std::{env, ffi::OsString, io, path::PathBuf, process::ExitCode, time::Duration};
 
 use tokio::sync::mpsc;
 
@@ -15,7 +8,9 @@ use dockenk::{
     docker::{BackendCommand, BackendEvent, spawn_docker_worker},
     help,
     input::{InputDecoder, InputEvent},
-    terminal::{TerminalSession, ensure_interactive_tty, install_panic_hook, use_theme_color_policy},
+    terminal::{
+        TerminalSession, ensure_interactive_tty, install_panic_hook, use_theme_color_policy,
+    },
     theme::{ColorMode, IconMode, Options, ThemeKind},
     ui,
 };
@@ -195,7 +190,11 @@ fn load_base_config(source: &ConfigSource) -> Result<(Option<PathBuf>, UserConfi
     }
 }
 
-fn merge_config(base: UserConfig, overrides: &CliOverrides, include_env_host: bool) -> (Options, Option<String>) {
+fn merge_config(
+    base: UserConfig,
+    overrides: &CliOverrides,
+    include_env_host: bool,
+) -> (Options, Option<String>) {
     let options = Options {
         theme: overrides.theme.unwrap_or(base.options.theme),
         colors: overrides.colors.unwrap_or(base.options.colors),
@@ -210,11 +209,7 @@ fn merge_config(base: UserConfig, overrides: &CliOverrides, include_env_host: bo
     } else {
         None
     };
-    let host = overrides
-        .host
-        .clone()
-        .or(env_host)
-        .or(base.host);
+    let host = overrides.host.clone().or(env_host).or(base.host);
 
     (options, host)
 }

@@ -78,16 +78,19 @@ impl SignalGuard {
             sigwinch: Arc::clone(&sigwinch),
         };
 
-        guard
-            .ids
-            .push(signal_hook::flag::register(signal_hook::consts::SIGTERM, sigterm)?);
+        guard.ids.push(signal_hook::flag::register(
+            signal_hook::consts::SIGTERM,
+            sigterm,
+        )?);
         #[cfg(unix)]
-        guard
-            .ids
-            .push(signal_hook::flag::register(signal_hook::consts::SIGHUP, sighup)?);
-        guard
-            .ids
-            .push(signal_hook::flag::register(signal_hook::consts::SIGINT, sigint)?);
+        guard.ids.push(signal_hook::flag::register(
+            signal_hook::consts::SIGHUP,
+            sighup,
+        )?);
+        guard.ids.push(signal_hook::flag::register(
+            signal_hook::consts::SIGINT,
+            sigint,
+        )?);
         #[cfg(unix)]
         guard.ids.push(signal_hook::flag::register(
             signal_hook::consts::SIGWINCH,

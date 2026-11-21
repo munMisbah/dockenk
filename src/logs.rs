@@ -64,7 +64,11 @@ fn is_bidi_control(ch: char) -> bool {
 /// - Truncates lines exceeding [`MAX_SINGLE_LINE_BYTES`] and appends `" [… truncated]"`.
 pub fn sanitize_untrusted_text(raw: &str) -> String {
     let trimmed = raw.trim_end_matches(['\r', '\n']);
-    let mut out = String::with_capacity(trimmed.len().min(MAX_SINGLE_LINE_BYTES + TRUNCATED_SUFFIX.len()));
+    let mut out = String::with_capacity(
+        trimmed
+            .len()
+            .min(MAX_SINGLE_LINE_BYTES + TRUNCATED_SUFFIX.len()),
+    );
     let mut chars = trimmed.chars().peekable();
     let mut truncated = false;
 
@@ -253,7 +257,10 @@ pub fn try_pretty_json(text: &str) -> Option<String> {
         return None;
     }
     let value: serde_json::Value = serde_json::from_str(trimmed).ok()?;
-    if matches!(value, serde_json::Value::Object(_) | serde_json::Value::Array(_)) {
+    if matches!(
+        value,
+        serde_json::Value::Object(_) | serde_json::Value::Array(_)
+    ) {
         serde_json::to_string_pretty(&value).ok()
     } else {
         None
@@ -449,7 +456,11 @@ fn line_matches_query(line: &SanitizedLogLine, query: &str) -> bool {
 }
 
 fn line_matches_lower(line: &SanitizedLogLine, query_lower: &str) -> bool {
-    if line.raw_sanitized.to_ascii_lowercase().contains(query_lower) {
+    if line
+        .raw_sanitized
+        .to_ascii_lowercase()
+        .contains(query_lower)
+    {
         return true;
     }
     if let Some(ts) = &line.timestamp
@@ -468,13 +479,13 @@ mod tests {
     fn sanitize_strips_osc_52_csi_cursor_dcs_apc_and_controls() {
         let malicious = concat!(
             "hello ",
-            "\x1b]52;c;SGVsbG8=\x07",        // OSC 52 clipboard hijack (BEL)
+            "\x1b]52;c;SGVsbG8=\x07", // OSC 52 clipboard hijack (BEL)
             "\x1b]0;Fake Window Title\x1b\\", // OSC 0 title spoof (ST)
-            "\x1b[2J\x1b[1;1H",               // CSI clear screen + cursor home
-            "\x1bP1$r\x1b\\",                 // DCS sequence
-            "\x1b_APC payload\x1b\\",         // APC sequence
-            "\u{009B}31m",                    // 8-bit CSI
-            "\x00\x07\x08\x7f",               // C0 & DEL controls
+            "\x1b[2J\x1b[1;1H",       // CSI clear screen + cursor home
+            "\x1bP1$r\x1b\\",         // DCS sequence
+            "\x1b_APC payload\x1b\\", // APC sequence
+            "\u{009B}31m",            // 8-bit CSI
+            "\x00\x07\x08\x7f",       // C0 & DEL controls
             "world\t!"
         );
         let sanitized = sanitize_untrusted_text(malicious);
@@ -500,7 +511,10 @@ mod tests {
         let huge = "A".repeat(MAX_SINGLE_LINE_BYTES + 1024);
         let sanitized = sanitize_untrusted_text(&huge);
         assert!(sanitized.ends_with(" [… truncated]"));
-        assert_eq!(sanitized.len(), MAX_SINGLE_LINE_BYTES + TRUNCATED_SUFFIX.len());
+        assert_eq!(
+            sanitized.len(),
+            MAX_SINGLE_LINE_BYTES + TRUNCATED_SUFFIX.len()
+        );
     }
 
     #[test]
@@ -541,12 +555,27 @@ mod tests {
 
     #[test]
     fn severity_detection_and_clear_marker() {
-        assert_eq!(detect_severity("2026 INFO listening", false), LogSeverity::Info);
+        assert_eq!(
+            detect_severity("2026 INFO listening", false),
+            LogSeverity::Info
+        );
         assert_eq!(detect_severity("WARN slow query", false), LogSeverity::Warn);
-        assert_eq!(detect_severity("ERROR connection refused", false), LogSeverity::Error);
-        assert_eq!(detect_severity("DEBUG cache miss", false), LogSeverity::Debug);
-        assert_eq!(detect_severity("untagged stderr line", true), LogSeverity::Error);
-        assert_eq!(detect_severity("untagged stdout line", false), LogSeverity::Plain);
+        assert_eq!(
+            detect_severity("ERROR connection refused", false),
+            LogSeverity::Error
+        );
+        assert_eq!(
+            detect_severity("DEBUG cache miss", false),
+            LogSeverity::Debug
+        );
+        assert_eq!(
+            detect_severity("untagged stderr line", true),
+            LogSeverity::Error
+        );
+        assert_eq!(
+            detect_severity("untagged stdout line", false),
+            LogSeverity::Plain
+        );
 
         let mut buf = LogBufferModel::new();
         buf.push_clear_marker("12:34:56");

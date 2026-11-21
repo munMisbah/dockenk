@@ -260,7 +260,9 @@ pub fn split_image_reference(reference: &str) -> Result<(String, String), String
         return Err("Image reference must not be empty".to_string());
     }
     if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("Image reference must not contain whitespace or control characters".to_string());
+        return Err(
+            "Image reference must not contain whitespace or control characters".to_string(),
+        );
     }
 
     if let Some((repo, _digest)) = trimmed.split_once('@') {
@@ -341,7 +343,9 @@ fn connect_docker_endpoint(uri: &str) -> Result<Docker, String> {
     {
         let path = Path::new(sock_path);
         if !path.is_absolute() {
-            return Err(format!("Unix Docker socket path must be absolute: {sock_path}"));
+            return Err(format!(
+                "Unix Docker socket path must be absolute: {sock_path}"
+            ));
         }
         match std::fs::metadata(path) {
             Ok(meta) => {
@@ -1717,7 +1721,10 @@ async fn run_prune_unused(client: &Docker, evt_tx: &mpsc::Sender<BackendEvent>) 
     if errors.is_empty() {
         let _ = evt_tx
             .send(BackendEvent::StatusNotice {
-                message: format!("Pruned unused resources (reclaimed {})", format_bytes(reclaimed)),
+                message: format!(
+                    "Pruned unused resources (reclaimed {})",
+                    format_bytes(reclaimed)
+                ),
                 is_error: false,
             })
             .await;
@@ -1807,7 +1814,8 @@ async fn open_pty_session(
                                 }
                             }
                             Err(err) => {
-                                exit_reason = sanitize_untrusted_text(&format!("PTY stream error: {err}"));
+                                exit_reason =
+                                    sanitize_untrusted_text(&format!("PTY stream error: {err}"));
                                 break;
                             }
                         }
@@ -1837,8 +1845,9 @@ async fn open_pty_session(
     ))
 }
 
-type PtyOutputStream =
-    std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<LogOutput, bollard::errors::Error>> + Send>>;
+type PtyOutputStream = std::pin::Pin<
+    Box<dyn futures_util::Stream<Item = Result<LogOutput, bollard::errors::Error>> + Send>,
+>;
 type PtyInputSink = std::pin::Pin<Box<dyn tokio::io::AsyncWrite + Send>>;
 
 async fn try_start_shell_exec(
@@ -1872,7 +1881,9 @@ async fn try_start_shell_exec(
     let (mut output, input) = match started {
         StartExecResults::Attached { output, input } => (output, input),
         StartExecResults::Detached => {
-            return Err(format!("exec({shell}) started in detached mode unexpectedly"));
+            return Err(format!(
+                "exec({shell}) started in detached mode unexpectedly"
+            ));
         }
     };
 

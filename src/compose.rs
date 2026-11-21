@@ -236,11 +236,7 @@ pub fn build_compose_args(
 ) -> Result<Vec<String>, String> {
     validate_compose_project_name(project)?;
 
-    let mut args = vec![
-        "compose".to_string(),
-        "-p".to_string(),
-        project.to_string(),
-    ];
+    let mut args = vec!["compose".to_string(), "-p".to_string(), project.to_string()];
 
     if let Some(dir) = working_dir.map(str::trim).filter(|s| !s.is_empty()) {
         let safe_dir = validate_compose_path_arg(dir, "working_dir")?;
@@ -413,12 +409,14 @@ mod tests {
             build_compose_args("web-stack", Some("relative/dir"), None, ComposeAction::Pull)
                 .is_err()
         );
-        assert!(build_compose_args(
-            "web-stack",
-            None,
-            Some("/srv/../etc/passwd"),
-            ComposeAction::Build
-        )
-        .is_err());
+        assert!(
+            build_compose_args(
+                "web-stack",
+                None,
+                Some("/srv/../etc/passwd"),
+                ComposeAction::Build
+            )
+            .is_err()
+        );
     }
 }

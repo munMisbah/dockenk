@@ -98,7 +98,10 @@ impl PtySessionState {
             return None;
         }
         let (r, c) = screen.cursor_position();
-        Some((r.min(self.rows.saturating_sub(1)), c.min(self.cols.saturating_sub(1))))
+        Some((
+            r.min(self.rows.saturating_sub(1)),
+            c.min(self.cols.saturating_sub(1)),
+        ))
     }
 
     /// Safely extracts a single rendered [`PtyCell`] from the virtual screen, stripping any

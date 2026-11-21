@@ -15,9 +15,7 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{
-    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use rustix::event::{PollFd, PollFlags, Timespec, poll as rustix_poll};
 use rustix::io::{Errno, read as rustix_read};
 use rustix::stdio::stdin;
@@ -896,12 +894,30 @@ mod tests {
         let mut dec = InputDecoder::new();
         dec.feed(b"aZ 1\x7F\x08\t\r\n");
 
-        assert_eq!(dec.next_event(), key(KeyCode::Char('a'), KeyModifiers::NONE));
-        assert_eq!(dec.next_event(), key(KeyCode::Char('Z'), KeyModifiers::NONE));
-        assert_eq!(dec.next_event(), key(KeyCode::Char(' '), KeyModifiers::NONE));
-        assert_eq!(dec.next_event(), key(KeyCode::Char('1'), KeyModifiers::NONE));
-        assert_eq!(dec.next_event(), key(KeyCode::Backspace, KeyModifiers::NONE));
-        assert_eq!(dec.next_event(), key(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Char('a'), KeyModifiers::NONE)
+        );
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Char('Z'), KeyModifiers::NONE)
+        );
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Char(' '), KeyModifiers::NONE)
+        );
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Char('1'), KeyModifiers::NONE)
+        );
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Backspace, KeyModifiers::NONE)
+        );
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Backspace, KeyModifiers::NONE)
+        );
         assert_eq!(dec.next_event(), key(KeyCode::Tab, KeyModifiers::NONE));
         assert_eq!(dec.next_event(), key(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(dec.next_event(), key(KeyCode::Enter, KeyModifiers::NONE));
@@ -913,10 +929,22 @@ mod tests {
         let mut dec = InputDecoder::new();
         dec.feed(b"\x01\x07\x11\x00\x1bp");
 
-        assert_eq!(dec.next_event(), key(KeyCode::Char('a'), KeyModifiers::CONTROL));
-        assert_eq!(dec.next_event(), key(KeyCode::Char('g'), KeyModifiers::CONTROL));
-        assert_eq!(dec.next_event(), key(KeyCode::Char('q'), KeyModifiers::CONTROL));
-        assert_eq!(dec.next_event(), key(KeyCode::Char(' '), KeyModifiers::CONTROL));
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Char('a'), KeyModifiers::CONTROL)
+        );
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Char('g'), KeyModifiers::CONTROL)
+        );
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Char('q'), KeyModifiers::CONTROL)
+        );
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Char(' '), KeyModifiers::CONTROL)
+        );
         assert_eq!(dec.next_event(), key(KeyCode::Char('p'), KeyModifiers::ALT));
         assert_eq!(dec.next_event(), None);
     }
@@ -930,7 +958,10 @@ mod tests {
         assert_eq!(dec.next_event(), key(KeyCode::Right, KeyModifiers::SHIFT));
         assert_eq!(dec.next_event(), key(KeyCode::Left, KeyModifiers::CONTROL));
         assert_eq!(dec.next_event(), key(KeyCode::BackTab, KeyModifiers::SHIFT));
-        assert_eq!(dec.next_event(), key(KeyCode::Backspace, KeyModifiers::CONTROL));
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Backspace, KeyModifiers::CONTROL)
+        );
         assert_eq!(dec.next_event(), None);
     }
 
@@ -943,7 +974,10 @@ mod tests {
         assert_eq!(dec.next_event(), key(KeyCode::Right, KeyModifiers::CONTROL));
         assert_eq!(dec.next_event(), None);
         dec.feed(b"\xAC");
-        assert_eq!(dec.next_event(), key(KeyCode::Char('€'), KeyModifiers::NONE));
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Char('€'), KeyModifiers::NONE)
+        );
     }
 
     #[test]
@@ -952,8 +986,14 @@ mod tests {
         dec.feed(b"\x1b[");
         dec.feed(&vec![b'9'; 70]);
         dec.feed(b"~ok");
-        assert_eq!(dec.next_event(), key(KeyCode::Char('o'), KeyModifiers::NONE));
-        assert_eq!(dec.next_event(), key(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Char('o'), KeyModifiers::NONE)
+        );
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Char('k'), KeyModifiers::NONE)
+        );
         assert_eq!(dec.next_event(), None);
     }
 
@@ -973,7 +1013,10 @@ mod tests {
         dec.feed(&vec![b'A'; MAX_PASTE_BYTES + 128]);
         dec.feed(b"\x11\x1b[201~\x11");
         assert_eq!(dec.next_event(), Some(InputEvent::PasteRejected));
-        assert_eq!(dec.next_event(), key(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Char('q'), KeyModifiers::CONTROL)
+        );
         assert_eq!(dec.next_event(), None);
 
         // Invalid UTF-8 paste is rejected.
@@ -1083,6 +1126,9 @@ mod tests {
 
         // Next Ctrl+G works normally.
         dec.feed(b"\x07");
-        assert_eq!(dec.next_event(), key(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        assert_eq!(
+            dec.next_event(),
+            key(KeyCode::Char('g'), KeyModifiers::CONTROL)
+        );
     }
 }

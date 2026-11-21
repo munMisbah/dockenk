@@ -221,9 +221,7 @@ impl Field {
 
     /// Moves the cursor one grapheme cluster left, extending selection when `select` is `true`.
     pub fn move_left(&mut self, select: bool) {
-        if !select
-            && let Some(range) = self.selection()
-        {
+        if !select && let Some(range) = self.selection() {
             self.cursor = range.start;
             self.anchor = None;
             return;
@@ -237,9 +235,7 @@ impl Field {
 
     /// Moves the cursor one grapheme cluster right, extending selection when `select` is `true`.
     pub fn move_right(&mut self, select: bool) {
-        if !select
-            && let Some(range) = self.selection()
-        {
+        if !select && let Some(range) = self.selection() {
             self.cursor = range.end;
             self.anchor = None;
             return;
@@ -253,9 +249,7 @@ impl Field {
 
     /// Moves the cursor one word left, extending selection when `select` is `true`.
     pub fn move_word_left(&mut self, select: bool) {
-        if !select
-            && let Some(range) = self.selection()
-        {
+        if !select && let Some(range) = self.selection() {
             self.cursor = range.start;
             self.anchor = None;
             return;
@@ -266,9 +260,7 @@ impl Field {
 
     /// Moves the cursor one word right, extending selection when `select` is `true`.
     pub fn move_word_right(&mut self, select: bool) {
-        if !select
-            && let Some(range) = self.selection()
-        {
+        if !select && let Some(range) = self.selection() {
             self.cursor = range.end;
             self.anchor = None;
             return;
@@ -496,8 +488,7 @@ impl Field {
 
         let full_width = usize::from(width);
         let full_start = window_start(full_width);
-        let has_overflow =
-            width >= 3 && (full_start > 0 || total_width > full_start + full_width);
+        let has_overflow = width >= 3 && (full_start > 0 || total_width > full_start + full_width);
         let gutter = usize::from(has_overflow);
         let content_width = full_width - 2 * gutter;
         let win_start = window_start(content_width);
@@ -531,9 +522,7 @@ impl Field {
             cur_col = next_col;
         }
 
-        let cursor_col = cursor_col_abs
-            .saturating_sub(win_start)
-            .min(content_width) as u16;
+        let cursor_col = cursor_col_abs.saturating_sub(win_start).min(content_width) as u16;
 
         let selection_cols = match (sel_start_abs, sel_end_abs) {
             (Some(s), Some(e)) if s < e => {

@@ -544,7 +544,12 @@ fn draw_header(frame: &mut Frame, area: Rect, framed: bool, app: &App) {
 
         // Compose stacks
         write_seg(buf, &mut x, theme::compose_icon(true, icons), bold_accent);
-        write_seg(buf, &mut x, &format!(" Compose: {} stacks   ", stacks.len()), base);
+        write_seg(
+            buf,
+            &mut x,
+            &format!(" Compose: {} stacks   ", stacks.len()),
+            base,
+        );
 
         // Containers
         let c_icon = theme::chrome_icon(ChromeIcon::Explorer, icons);
@@ -554,9 +559,16 @@ fn draw_header(frame: &mut Frame, area: Rect, framed: bool, app: &App) {
             buf,
             &mut x,
             &format!("{running} running"),
-            Style::default().bg(theme.canvas).fg(theme.success).add_modifier(Modifier::BOLD),
+            Style::default()
+                .bg(theme.canvas)
+                .fg(theme.success)
+                .add_modifier(Modifier::BOLD),
         );
-        let dot = if icons == IconMode::Ascii { " | " } else { " · " };
+        let dot = if icons == IconMode::Ascii {
+            " | "
+        } else {
+            " · "
+        };
         write_seg(buf, &mut x, dot, muted);
         write_seg(
             buf,
@@ -573,14 +585,23 @@ fn draw_header(frame: &mut Frame, area: Rect, framed: bool, app: &App) {
         write_seg(
             buf,
             &mut x,
-            &format!(" Images: {} ({})   ", app.images.len(), format_bytes(total_img_bytes)),
+            &format!(
+                " Images: {} ({})   ",
+                app.images.len(),
+                format_bytes(total_img_bytes)
+            ),
             base,
         );
 
         // Active PTY badge
         if pty_count > 0 {
             let pty_icon = theme::chrome_icon(ChromeIcon::FloatingTerminal, icons);
-            write_seg(buf, &mut x, &format!("{pty_icon} PTY: {pty_count}"), bold_accent);
+            write_seg(
+                buf,
+                &mut x,
+                &format!("{pty_icon} PTY: {pty_count}"),
+                bold_accent,
+            );
         }
     } else {
         let buf = frame.buffer_mut();
@@ -705,13 +726,24 @@ fn draw_explorer_card(frame: &mut Frame, area: Rect, app: &App) {
                 base_style
             };
             if is_selected {
-                fill_rect(buf, Rect::new(rows_rect.x, y, rows_rect.width, 1), row_style);
+                fill_rect(
+                    buf,
+                    Rect::new(rows_rect.x, y, rows_rect.width, 1),
+                    row_style,
+                );
             }
 
             let right = rows_rect.right();
             let mut x = rows_rect.x;
             let marker = if is_selected && focused { ">" } else { " " };
-            x += write_clipped(buf, x, y, right.saturating_sub(x) as usize, marker, row_style);
+            x += write_clipped(
+                buf,
+                x,
+                y,
+                right.saturating_sub(x) as usize,
+                marker,
+                row_style,
+            );
 
             match &items[idx] {
                 ExplorerItem::ComposeHeader {
@@ -727,7 +759,14 @@ fn draw_explorer_card(frame: &mut Frame, area: Rect, app: &App) {
                     } else {
                         Style::default().bg(theme.canvas).fg(theme.muted)
                     };
-                    x += write_clipped(buf, x, y, 2.min(right.saturating_sub(x) as usize), chev, chev_style);
+                    x += write_clipped(
+                        buf,
+                        x,
+                        y,
+                        2.min(right.saturating_sub(x) as usize),
+                        chev,
+                        chev_style,
+                    );
                     x = x.saturating_add(1).min(right);
 
                     let c_icon = theme::compose_icon(*expanded, icons);
@@ -790,7 +829,14 @@ fn draw_explorer_card(frame: &mut Frame, area: Rect, app: &App) {
                     } else {
                         Style::default().bg(theme.canvas).fg(theme.muted)
                     };
-                    x += write_clipped(buf, x, y, 2.min(right.saturating_sub(x) as usize), chev, chev_style);
+                    x += write_clipped(
+                        buf,
+                        x,
+                        y,
+                        2.min(right.saturating_sub(x) as usize),
+                        chev,
+                        chev_style,
+                    );
                     x = x.saturating_add(1).min(right);
 
                     let g_icon = match icons {
@@ -844,13 +890,18 @@ fn draw_explorer_card(frame: &mut Frame, area: Rect, app: &App) {
                     x = x.saturating_add(2).min(right);
 
                     // Container status icon
-                    let st_icon = theme::container_status_icon(&c.state, c.healthy_or_zero_exit, icons);
+                    let st_icon =
+                        theme::container_status_icon(&c.state, c.healthy_or_zero_exit, icons);
                     let st_style = if is_selected {
                         row_style.add_modifier(Modifier::BOLD)
                     } else {
                         Style::default()
                             .bg(theme.canvas)
-                            .fg(container_status_color(&c.state, c.healthy_or_zero_exit, theme))
+                            .fg(container_status_color(
+                                &c.state,
+                                c.healthy_or_zero_exit,
+                                theme,
+                            ))
                             .add_modifier(Modifier::BOLD)
                     };
                     if x + slot_w <= right {
@@ -891,11 +942,12 @@ fn draw_explorer_card(frame: &mut Frame, area: Rect, app: &App) {
                     }
 
                     // Right hint: port summary or short state
-                    let hint_raw = if !c.ports_summary.is_empty() && c.state.eq_ignore_ascii_case("running") {
-                        sanitize_ui_cow(&c.ports_summary)
-                    } else {
-                        sanitize_ui_cow(&c.state)
-                    };
+                    let hint_raw =
+                        if !c.ports_summary.is_empty() && c.state.eq_ignore_ascii_case("running") {
+                            sanitize_ui_cow(&c.ports_summary)
+                        } else {
+                            sanitize_ui_cow(&c.state)
+                        };
                     let hint = fit_str_with_ellipsis(hint_raw.as_ref(), 10, icons);
                     let hint_w = UnicodeWidthStr::width(hint.as_ref()) as u16;
                     let avail = right.saturating_sub(x);
@@ -907,7 +959,8 @@ fn draw_explorer_card(frame: &mut Frame, area: Rect, app: &App) {
                     };
 
                     let clean_name = sanitize_ui_cow(&c.name);
-                    let fitted_name = fit_str_with_ellipsis(clean_name.as_ref(), name_budget, icons);
+                    let fitted_name =
+                        fit_str_with_ellipsis(clean_name.as_ref(), name_budget, icons);
                     write_clipped(buf, x, y, name_budget, fitted_name.as_ref(), row_style);
 
                     if show_hint {
@@ -952,7 +1005,16 @@ fn gauge_color(percent: f64, normal: Color, theme: &Theme) -> (Color, &'static s
     }
 }
 
-fn render_bar(buf: &mut Buffer, x: u16, y: u16, width: u16, pct: f64, color: Color, theme: &Theme, icons: IconMode) {
+fn render_bar(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    width: u16,
+    pct: f64,
+    color: Color,
+    theme: &Theme,
+    icons: IconMode,
+) {
     if width < 3 {
         return;
     }
@@ -1067,7 +1129,10 @@ fn draw_live_stats_card(frame: &mut Frame, area: Rect, app: &App) {
         x += bar_w + 1;
     }
     let cpu_label = if snap.cpu_cores > 0 {
-        format!("{:5.1}%{} ({}c)", snap.cpu_percent, cpu_warn, snap.cpu_cores)
+        format!(
+            "{:5.1}%{} ({}c)",
+            snap.cpu_percent, cpu_warn, snap.cpu_cores
+        )
     } else {
         format!("{:5.1}%{}", snap.cpu_percent, cpu_warn)
     };
@@ -1113,7 +1178,12 @@ fn draw_live_stats_card(frame: &mut Frame, area: Rect, app: &App) {
                 mem_warn
             )
         } else {
-            format!("{} {:.0}%{}", format_bytes(snap.mem_used_bytes), snap.mem_percent, mem_warn)
+            format!(
+                "{} {:.0}%{}",
+                format_bytes(snap.mem_used_bytes),
+                snap.mem_percent,
+                mem_warn
+            )
         };
         let avail1 = (inside.x + 1 + left_w).saturating_sub(x1) as usize;
         write_clipped(buf, x1, y1, avail1, &mem_label, mem_num_style);
@@ -1187,7 +1257,11 @@ fn draw_logs_inspector_card(frame: &mut Frame, area: Rect, app: &App) {
             Span::raw(" "),
         ]))
     } else {
-        let follow_txt = if app.logs.follow_tail { "Follow:ON" } else { "Follow:OFF" };
+        let follow_txt = if app.logs.follow_tail {
+            "Follow:ON"
+        } else {
+            "Follow:OFF"
+        };
         let json_txt = if app.logs.json_pretty { " JSON" } else { "" };
         let wrap_txt = if app.logs.word_wrap { " Wrap" } else { "" };
         Some(Line::from(vec![
@@ -1624,10 +1698,22 @@ fn draw_inspect_tab(
             lines.push(sanitize_ui_cow(l).into_owned());
         }
     } else if !app.inspect.container_id.is_empty() {
-        lines.push(format!("Container: {}", sanitize_ui_cow(&app.inspect.container_id)));
-        lines.push(format!("Image ID : {}", sanitize_ui_cow(&app.inspect.image_id)));
-        lines.push(format!("Command  : {}", sanitize_ui_cow(&app.inspect.command)));
-        lines.push(format!("Restart  : {}", sanitize_ui_cow(&app.inspect.restart_policy)));
+        lines.push(format!(
+            "Container: {}",
+            sanitize_ui_cow(&app.inspect.container_id)
+        ));
+        lines.push(format!(
+            "Image ID : {}",
+            sanitize_ui_cow(&app.inspect.image_id)
+        ));
+        lines.push(format!(
+            "Command  : {}",
+            sanitize_ui_cow(&app.inspect.command)
+        ));
+        lines.push(format!(
+            "Restart  : {}",
+            sanitize_ui_cow(&app.inspect.restart_policy)
+        ));
         for m in &app.inspect.mounts {
             lines.push(format!(
                 "Mount [{}] {} -> {} ({})",
@@ -1798,13 +1884,24 @@ fn draw_images_card(frame: &mut Frame, area: Rect, app: &App) {
                 base
             };
             if is_selected {
-                fill_rect(buf, Rect::new(rows_rect.x, y, rows_rect.width, 1), row_style);
+                fill_rect(
+                    buf,
+                    Rect::new(rows_rect.x, y, rows_rect.width, 1),
+                    row_style,
+                );
             }
 
             let right = rows_rect.right();
             let mut x = rows_rect.x;
             let marker = if is_selected && focused { ">" } else { " " };
-            x += write_clipped(buf, x, y, right.saturating_sub(x) as usize, marker, row_style);
+            x += write_clipped(
+                buf,
+                x,
+                y,
+                right.saturating_sub(x) as usize,
+                marker,
+                row_style,
+            );
 
             let cat = theme::classify_image(&img.repo_tag);
             let icon = theme::image_icon(&img.repo_tag, icons);
@@ -1844,13 +1941,11 @@ fn draw_images_card(frame: &mut Frame, area: Rect, app: &App) {
                         y,
                         rem,
                         tag,
-                        Style::default()
-                            .bg(theme.canvas)
-                            .fg(if img.dangling {
-                                theme.warning
-                            } else {
-                                theme.syntax(SyntaxToken::Type)
-                            }),
+                        Style::default().bg(theme.canvas).fg(if img.dangling {
+                            theme.warning
+                        } else {
+                            theme.syntax(SyntaxToken::Type)
+                        }),
                     );
                 }
             } else {
@@ -1919,9 +2014,19 @@ fn draw_networks_mounts_card(frame: &mut Frame, area: Rect, app: &App) {
 
     // Flatten networks + mounts into display rows
     enum NetMountRow {
-        Net { name: String, driver: String },
-        Ip { ip: String, ports: String },
-        Mount { kind: String, path: String, rw: bool },
+        Net {
+            name: String,
+            driver: String,
+        },
+        Ip {
+            ip: String,
+            ports: String,
+        },
+        Mount {
+            kind: String,
+            path: String,
+            rw: bool,
+        },
     }
     let mut rows: Vec<NetMountRow> = Vec::new();
     for net in &app.inspect.networks {
@@ -2194,19 +2299,35 @@ fn draw_tasks_pulling_card(frame: &mut Frame, area: Rect, app: &App) {
 
             let (st_sym, st_color) = match task.status {
                 TaskStatus::Running => (
-                    if icons == IconMode::Ascii { "[~]" } else { "●" },
+                    if icons == IconMode::Ascii {
+                        "[~]"
+                    } else {
+                        "●"
+                    },
                     theme.accent,
                 ),
                 TaskStatus::Completed => (
-                    if icons == IconMode::Ascii { "[+]" } else { "✓" },
+                    if icons == IconMode::Ascii {
+                        "[+]"
+                    } else {
+                        "✓"
+                    },
                     theme.success,
                 ),
                 TaskStatus::Failed => (
-                    if icons == IconMode::Ascii { "[X]" } else { "×" },
+                    if icons == IconMode::Ascii {
+                        "[X]"
+                    } else {
+                        "×"
+                    },
                     theme.error,
                 ),
                 TaskStatus::Cancelled => (
-                    if icons == IconMode::Ascii { "[-]" } else { "○" },
+                    if icons == IconMode::Ascii {
+                        "[-]"
+                    } else {
+                        "○"
+                    },
                     theme.warning,
                 ),
             };
@@ -2220,7 +2341,14 @@ fn draw_tasks_pulling_card(frame: &mut Frame, area: Rect, app: &App) {
                     .fg(st_color)
                     .add_modifier(Modifier::BOLD)
             };
-            x += write_clipped(buf, x, y_cursor, right.saturating_sub(x) as usize, st_sym, sym_style);
+            x += write_clipped(
+                buf,
+                x,
+                y_cursor,
+                right.saturating_sub(x) as usize,
+                st_sym,
+                sym_style,
+            );
             x = x.saturating_add(1).min(right);
 
             let clean_title = sanitize_ui_cow(&task.title);
@@ -2263,7 +2391,14 @@ fn draw_tasks_pulling_card(frame: &mut Frame, area: Rect, app: &App) {
                 let clean_out = sanitize_ui_cow(&task.last_output);
                 let avail_out = rows_rect.width.saturating_sub(2) as usize;
                 let fitted_out = fit_str_with_ellipsis(clean_out.as_ref(), avail_out, icons);
-                write_clipped(buf, rows_rect.x + 2, y_cursor, avail_out, fitted_out.as_ref(), muted);
+                write_clipped(
+                    buf,
+                    rows_rect.x + 2,
+                    y_cursor,
+                    avail_out,
+                    fitted_out.as_ref(),
+                    muted,
+                );
                 y_cursor += 1;
             }
 
@@ -2277,7 +2412,8 @@ fn draw_tasks_pulling_card(frame: &mut Frame, area: Rect, app: &App) {
 
     if let Some(ry) = reclaim_y {
         let disk_txt = format!("Disk reclaimable: {}", format_bytes(app.reclaimable_bytes));
-        let fitted = fit_str_with_ellipsis(&disk_txt, inside.width.saturating_sub(2) as usize, icons);
+        let fitted =
+            fit_str_with_ellipsis(&disk_txt, inside.width.saturating_sub(2) as usize, icons);
         write_clipped(
             buf,
             inside.x + 1,
@@ -2365,7 +2501,11 @@ fn draw_status_dock(frame: &mut Frame, area: Rect, framed: bool, app: &App) {
     );
     x += write_clipped(buf, x, y, right.saturating_sub(x) as usize, "  ", base);
 
-    let sep = if icons == IconMode::Ascii { " | " } else { " │ " };
+    let sep = if icons == IconMode::Ascii {
+        " | "
+    } else {
+        " │ "
+    };
 
     // Build right-hand telemetry summary
     let mut right_parts: Vec<String> = Vec::new();
@@ -2429,7 +2569,11 @@ fn draw_helper_bar(frame: &mut Frame, area: Rect, app: &App) {
     let base = Style::default().bg(theme.canvas).fg(theme.muted);
     fill_rect(buf, area, base);
 
-    let sep = if icons == IconMode::Ascii { " | " } else { " · " };
+    let sep = if icons == IconMode::Ascii {
+        " | "
+    } else {
+        " · "
+    };
     let key_style = Style::default()
         .bg(theme.canvas)
         .fg(theme.accent)
@@ -2460,10 +2604,7 @@ fn draw_helper_bar(frame: &mut Frame, area: Rect, app: &App) {
             ("[Enter]", "Run"),
             ("[Esc]", "Close"),
         ],
-        Modal::Help => &[
-            ("[Up/Down/PgUp/PgDn]", "Scroll"),
-            ("[Esc/F1]", "Back"),
-        ],
+        Modal::Help => &[("[Up/Down/PgUp/PgDn]", "Scroll"), ("[Esc/F1]", "Back")],
         Modal::None => match app.focused_pane {
             PaneId::LogsInspector => &[
                 ("[F1]", "All"),
@@ -2503,7 +2644,11 @@ fn draw_helper_bar(frame: &mut Frame, area: Rect, app: &App) {
     let mut x = area.x + 1;
     let right = area.right();
     for (i, (key, label)) in chips.iter().enumerate() {
-        let sep_w = if i > 0 { UnicodeWidthStr::width(sep) } else { 0 };
+        let sep_w = if i > 0 {
+            UnicodeWidthStr::width(sep)
+        } else {
+            0
+        };
         let chip_w = UnicodeWidthStr::width(*key) + 1 + UnicodeWidthStr::width(*label);
         if (x as usize) + sep_w + chip_w > right as usize {
             break;
@@ -2513,7 +2658,14 @@ fn draw_helper_bar(frame: &mut Frame, area: Rect, app: &App) {
         }
         x += write_clipped(buf, x, area.y, UnicodeWidthStr::width(*key), key, key_style);
         x += write_clipped(buf, x, area.y, 1, " ", base);
-        x += write_clipped(buf, x, area.y, UnicodeWidthStr::width(*label), label, label_style);
+        x += write_clipped(
+            buf,
+            x,
+            area.y,
+            UnicodeWidthStr::width(*label),
+            label,
+            label_style,
+        );
     }
 }
 
@@ -2686,7 +2838,11 @@ fn draw_pty_modal(frame: &mut Frame, area: Rect, container_id: &str, app: &App) 
 
             let raw = vcell.contents();
             let clean = sanitize_ui_cow(raw.as_ref());
-            let sym = if clean.is_empty() { " " } else { clean.as_ref() };
+            let sym = if clean.is_empty() {
+                " "
+            } else {
+                clean.as_ref()
+            };
             let sym_w = UnicodeWidthStr::width(sym).max(1) as u16;
             let remaining = max_c.saturating_sub(c);
 
@@ -2877,7 +3033,14 @@ fn draw_confirm_modal(frame: &mut Frame, area: Rect, dialog: &ConfirmDialog, app
             Style::default().bg(theme.canvas).fg(theme.muted)
         };
         let fitted = fit_str_with_ellipsis(toggle_txt, content_w, icons);
-        write_clipped(buf, inside.x + 1, vy, content_w, fitted.as_ref(), toggle_style);
+        write_clipped(
+            buf,
+            inside.x + 1,
+            vy,
+            content_w,
+            fitted.as_ref(),
+            toggle_style,
+        );
     }
 
     // Buttons: [ Cancel ] (default when !focus_confirm) and [ Confirm ]
@@ -2906,7 +3069,14 @@ fn draw_confirm_modal(frame: &mut Frame, area: Rect, dialog: &ConfirmDialog, app
 
     let total_btn_w = (cancel_label.len() + 3 + confirm_label.len()) as u16;
     let start_x = inside.x + inside.width.saturating_sub(total_btn_w) / 2;
-    write_clipped(buf, start_x, btn_row, cancel_label.len(), cancel_label, cancel_style);
+    write_clipped(
+        buf,
+        start_x,
+        btn_row,
+        cancel_label.len(),
+        cancel_label,
+        cancel_style,
+    );
     write_clipped(
         buf,
         start_x + cancel_label.len() as u16 + 3,
@@ -3049,11 +3219,7 @@ fn draw_compose_menu_modal(
             break;
         }
         let is_sel = idx == selected;
-        let row_style = if is_sel {
-            theme.focus_style()
-        } else {
-            base
-        };
+        let row_style = if is_sel { theme.focus_style() } else { base };
         if is_sel {
             fill_rect(buf, Rect::new(inside.x, y, inside.width, 1), row_style);
         }
@@ -3095,7 +3261,13 @@ fn draw_appearance_modal(frame: &mut Frame, area: Rect, draft: &AppearanceDraft,
     let icons = app.options.icons;
 
     let Some(modal_rect) = appearance_modal_rect(area) else {
-        draw_small_modal_notice(frame, area, "Resize terminal (min 40x10) or Esc", theme, icons);
+        draw_small_modal_notice(
+            frame,
+            area,
+            "Resize terminal (min 40x10) or Esc",
+            theme,
+            icons,
+        );
         return;
     };
 
@@ -3159,7 +3331,11 @@ fn draw_appearance_modal(frame: &mut Frame, area: Rect, draft: &AppearanceDraft,
         let is_sel = draft.selected_row == i;
         let row_style = if is_sel { theme.focus_style() } else { base };
         if is_sel {
-            fill_rect(buf, Rect::new(inside.x + 1, y, inside.width.saturating_sub(2), 1), row_style);
+            fill_rect(
+                buf,
+                Rect::new(inside.x + 1, y, inside.width.saturating_sub(2), 1),
+                row_style,
+            );
         }
         let marker = if is_sel { "> " } else { "  " };
         let line = format!("{marker}{label}  < {val} >");
@@ -3178,7 +3354,11 @@ fn draw_appearance_modal(frame: &mut Frame, area: Rect, draft: &AppearanceDraft,
         && inside.height >= 4
     {
         let clean = sanitize_ui_cow(err);
-        let fitted = fit_str_with_ellipsis(clean.as_ref(), inside.width.saturating_sub(2) as usize, icons);
+        let fitted = fit_str_with_ellipsis(
+            clean.as_ref(),
+            inside.width.saturating_sub(2) as usize,
+            icons,
+        );
         write_clipped(
             buf,
             inside.x + 1,
@@ -3275,7 +3455,10 @@ fn draw_help_modal(frame: &mut Frame, area: Rect, app: &App) {
 
     enum HelpRow {
         Header(&'static str),
-        Item { key: &'static str, desc: &'static str },
+        Item {
+            key: &'static str,
+            desc: &'static str,
+        },
         Blank,
     }
     let mut rows: Vec<HelpRow> = Vec::new();
@@ -3371,7 +3554,14 @@ fn render_field_inline(
     }
     let content_w = rect.width.saturating_sub(win.gutter_width * 2);
     let clean_vis = sanitize_ui_cow(&win.visible_text);
-    write_clipped(buf, x, rect.y, content_w as usize, clean_vis.as_ref(), field_style);
+    write_clipped(
+        buf,
+        x,
+        rect.y,
+        content_w as usize,
+        clean_vis.as_ref(),
+        field_style,
+    );
 
     if let Some(sel) = win.selection_cols {
         let sel_style = theme.selection_style();
@@ -3382,7 +3572,8 @@ fn render_field_inline(
         }
     }
 
-    if focused && win.cursor_col < content_w
+    if focused
+        && win.cursor_col < content_w
         && let Some(cell) = buf.cell_mut((x + win.cursor_col, rect.y))
     {
         let st = cell.style().add_modifier(Modifier::REVERSED);

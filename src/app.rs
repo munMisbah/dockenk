@@ -16,8 +16,8 @@ use crate::{
     chrome::{
         BentoGeometry, BentoSplitRatios, InspectorTab, LayoutMode, MAX_BOTTOM_ROW_HEIGHT,
         MAX_LEFT_COL_WIDTH, MIN_BOTTOM_ROW_HEIGHT, MIN_LEFT_COL_WIDTH, PaneId,
-        appearance_modal_rect, compute_bento_geometry, confirm_modal_rect,
-        floating_pty_modal_rect, inner, input_modal_rect,
+        appearance_modal_rect, compute_bento_geometry, confirm_modal_rect, floating_pty_modal_rect,
+        inner, input_modal_rect,
     },
     compose::{ComposeAction, ContainerSummary, ExplorerItem, group_containers},
     config::{self, UserConfig},
@@ -877,7 +877,8 @@ impl App {
         }
 
         // Resize Bento split dividers via Alt+Shift+Arrows.
-        if key.modifiers.contains(KeyModifiers::ALT) && key.modifiers.contains(KeyModifiers::SHIFT) {
+        if key.modifiers.contains(KeyModifiers::ALT) && key.modifiers.contains(KeyModifiers::SHIFT)
+        {
             match key.code {
                 KeyCode::Left => {
                     self.ratios.left_col_width = self
@@ -985,8 +986,10 @@ impl App {
                         self.status_message = "Restored Bento 6-card layout".to_string();
                     } else {
                         self.zoomed_pane = Some(self.focused_pane);
-                        self.status_message =
-                            format!("Zoomed {} (press z or Esc to restore)", self.focused_pane.title());
+                        self.status_message = format!(
+                            "Zoomed {} (press z or Esc to restore)",
+                            self.focused_pane.title()
+                        );
                     }
                     self.status_is_error = false;
                     self.geometry_valid = false;
@@ -1774,7 +1777,8 @@ impl App {
                             config_files,
                             action: ComposeAction::Up,
                         });
-                        self.status_message = format!("Running docker compose up -d ({project})...");
+                        self.status_message =
+                            format!("Running docker compose up -d ({project})...");
                         self.status_is_error = false;
                     }
                     1 => {
@@ -1924,7 +1928,9 @@ impl App {
             KeyCode::Right => {
                 if let Some(item) = self.explorer_items.get(self.explorer_selected).cloned() {
                     match item {
-                        ExplorerItem::ComposeHeader { project, expanded, .. } if !expanded => {
+                        ExplorerItem::ComposeHeader {
+                            project, expanded, ..
+                        } if !expanded => {
                             self.expanded_projects.insert(project);
                             self.rebuild_explorer_items();
                             self.geometry_valid = false;
@@ -1941,7 +1947,9 @@ impl App {
             KeyCode::Left => {
                 if let Some(item) = self.explorer_items.get(self.explorer_selected).cloned() {
                     match item {
-                        ExplorerItem::ComposeHeader { project, expanded, .. } if expanded => {
+                        ExplorerItem::ComposeHeader {
+                            project, expanded, ..
+                        } if expanded => {
                             self.expanded_projects.remove(&project);
                             self.rebuild_explorer_items();
                             self.geometry_valid = false;
@@ -2026,7 +2034,8 @@ impl App {
                 }
             }
             KeyCode::Char('c') => {
-                if let Some((project, working_dir, config_files)) = self.selected_compose_context() {
+                if let Some((project, working_dir, config_files)) = self.selected_compose_context()
+                {
                     self.modal = Modal::ComposeMenu {
                         project,
                         working_dir,
@@ -2104,7 +2113,11 @@ impl App {
                 self.logs.toggle_timestamps();
                 self.status_message = format!(
                     "Log timestamps: {}",
-                    if self.logs.show_timestamps { "ON" } else { "OFF" }
+                    if self.logs.show_timestamps {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
                 );
                 self.status_is_error = false;
             }
@@ -2112,7 +2125,11 @@ impl App {
                 self.env_masked = !self.env_masked;
                 self.status_message = format!(
                     "Sensitive Env masking: {}",
-                    if self.env_masked { "MASKED" } else { "REVEALED" }
+                    if self.env_masked {
+                        "MASKED"
+                    } else {
+                        "REVEALED"
+                    }
                 );
                 self.status_is_error = false;
             }
@@ -2837,11 +2854,9 @@ impl App {
                         .count()
                         .saturating_sub(view_h);
                     if delta < 0 {
-                        self.inspect_scroll =
-                            self.inspect_scroll.min(max_off).saturating_sub(step);
+                        self.inspect_scroll = self.inspect_scroll.min(max_off).saturating_sub(step);
                     } else {
-                        self.inspect_scroll =
-                            self.inspect_scroll.saturating_add(step).min(max_off);
+                        self.inspect_scroll = self.inspect_scroll.saturating_add(step).min(max_off);
                     }
                 }
             },
@@ -3200,7 +3215,10 @@ mod tests {
         app.focused_pane = PaneId::Images;
 
         let view_h = app.pane_viewport_rows(PaneId::Images);
-        assert_eq!(view_h, 5, "default bottom_row_height=7 minus 2 borders = 5 rows");
+        assert_eq!(
+            view_h, 5,
+            "default bottom_row_height=7 minus 2 borders = 5 rows"
+        );
 
         // Move down through the entire list: selection must always remain within [scroll, scroll + view_h).
         for expected in 1..15 {

@@ -790,10 +790,7 @@ fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
 
 fn strip_registry_and_tag(image_name: &str) -> &str {
     let without_digest = image_name.split('@').next().unwrap_or(image_name);
-    let repo_segment = without_digest
-        .rsplit('/')
-        .next()
-        .unwrap_or(without_digest);
+    let repo_segment = without_digest.rsplit('/').next().unwrap_or(without_digest);
     repo_segment.split(':').next().unwrap_or(repo_segment)
 }
 
@@ -1137,11 +1134,21 @@ mod tests {
             ColorMode::Truecolor
         );
         assert_eq!(
-            resolve_color_mode(ColorMode::Auto, yes, Some("xterm-256color"), Some("truecolor")),
+            resolve_color_mode(
+                ColorMode::Auto,
+                yes,
+                Some("xterm-256color"),
+                Some("truecolor")
+            ),
             ColorMode::None
         );
         assert_eq!(
-            resolve_color_mode(ColorMode::Auto, empty, Some("xterm-256color"), Some("24bit")),
+            resolve_color_mode(
+                ColorMode::Auto,
+                empty,
+                Some("xterm-256color"),
+                Some("24bit")
+            ),
             ColorMode::Truecolor
         );
         assert_eq!(
@@ -1193,27 +1200,24 @@ mod tests {
             classify_image("ghcr.io/myorg/Supabase-Studio:latest@sha256:deadbeef"),
             ImageCategory::Database
         );
-        assert_eq!(classify_image("redis:7.4-alpine"), ImageCategory::CacheQueue);
+        assert_eq!(
+            classify_image("redis:7.4-alpine"),
+            ImageCategory::CacheQueue
+        );
         assert_eq!(
             classify_image("localhost:5000/valkey:8"),
             ImageCategory::CacheQueue
         );
-        assert_eq!(
-            classify_image("nginx:1.27-alpine"),
-            ImageCategory::WebProxy
-        );
-        assert_eq!(
-            classify_image("traefik:v3.1"),
-            ImageCategory::WebProxy
-        );
+        assert_eq!(classify_image("nginx:1.27-alpine"), ImageCategory::WebProxy);
+        assert_eq!(classify_image("traefik:v3.1"), ImageCategory::WebProxy);
         assert_eq!(classify_image("node:22-alpine"), ImageCategory::NodeJs);
         assert_eq!(classify_image("oven/bun:1.1"), ImageCategory::NodeJs);
         assert_eq!(classify_image("rust:1.85-slim"), ImageCategory::Rust);
-        assert_eq!(classify_image("ghcr.io/user/dockenk:dev"), ImageCategory::Rust);
         assert_eq!(
-            classify_image("python:3.12-alpine"),
-            ImageCategory::Python
+            classify_image("ghcr.io/user/dockenk:dev"),
+            ImageCategory::Rust
         );
+        assert_eq!(classify_image("python:3.12-alpine"), ImageCategory::Python);
         assert_eq!(classify_image("golang:1.24"), ImageCategory::Go);
         assert_eq!(classify_image("ghcr.io/org/go:1.24"), ImageCategory::Go);
         assert_eq!(classify_image("go-worker:latest"), ImageCategory::Go);
@@ -1262,9 +1266,6 @@ mod tests {
             container_status_icon("exited", false, IconMode::Ascii),
             "[X]"
         );
-        assert_eq!(
-            container_status_icon("dead", true, IconMode::Ascii),
-            "[X]"
-        );
+        assert_eq!(container_status_icon("dead", true, IconMode::Ascii), "[X]");
     }
 }
