@@ -21,7 +21,7 @@ const GLOBAL_ITEMS: &[HelpItem] = &[
     },
     HelpItem {
         key: "q / Ctrl+Q",
-        description: "Quit dashboard and close PTY sessions (q stays text in inputs/PTY)",
+        description: "Quit dashboard (Cancel-focused confirmation for live PTY/Compose work)",
     },
     HelpItem {
         key: "F10 / Tab",
@@ -259,7 +259,7 @@ DOCKER CONNECTION:
 
 KEY RUNTIME SHORTCUTS:
     F1 / ?              Open full interactive help overlay
-    q / Ctrl+Q          Quit dashboard (q stays text in inputs/PTY)
+    q / Ctrl+Q          Quit dashboard; confirm if PTY/Compose work is active
     Tab / F10 / 1..6    Switch focus across the 6 Bento cards
     z                   Toggle single-card Zoom
     Alt+P               Open Appearance dialog (Theme, Colors, Icons)

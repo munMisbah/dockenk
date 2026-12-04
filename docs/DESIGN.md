@@ -373,7 +373,7 @@ Seluruh shortcut lengkap di bawah ini dikelompokkan secara identik pada modal **
 
 `q` di PTY atau editor teks tetap menjadi input; di modal Help, `q` menutup bantuan tanpa keluar dari aplikasi. Layar guard kecil tetap memakai `Ctrl+Q`.
 
-**Target desain, belum tersedia:** konfirmasi keluar saat ada sesi PTY interaktif atau task Compose kritis. Jalur keluar saat ini langsung menutup sesi PTY (termasuk yang diminimalkan) dan worker backend.
+**Tersedia:** jika ada PTY hidup atau task Compose antre/berjalan, `q`/`Ctrl+Q` membuka dialog `Confirm Quit` dengan fokus awal `Cancel`. Membatalkan mempertahankan sesi, task, input, serta konteks Help/modal; tidak ada command penghentian sebelum persetujuan. `Quit` eksplisit menjalankan cleanup terpusat. Di bawah `36×8`, tombol dan mnemonic konfirmasi dinonaktifkan; `Esc` tetap tersedia. Tanpa PTY/Compose aktif, keluar tetap langsung.
 
 
 ### 7.2 Kartu 1 (`Explorer`) — Container & Compose Lifecycle

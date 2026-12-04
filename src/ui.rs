@@ -27,8 +27,8 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{App, AppearanceDraft, ConfirmDialog, DestructiveKind, Modal, TargetId};
 use crate::chrome::{
     InspectorTab, LayoutMode, PaneId, appearance_modal_rect, compute_bento_geometry,
-    confirm_modal_rect, floating_pty_modal_rect, help_modal_rect, inner, input_modal_rect,
-    scroll_rows,
+    confirm_button_rects, confirm_modal_rect, floating_pty_modal_rect, help_modal_rect, inner,
+    input_modal_rect, scroll_rows,
 };
 use crate::compose::{ContainerSummary, ExplorerItem};
 use crate::docker::TaskStatus;
@@ -2917,7 +2917,7 @@ fn draw_confirm_modal(frame: &mut Frame, area: Rect, dialog: &ConfirmDialog, app
 
     frame.render_widget(Clear, modal_rect);
     let border_color = match dialog.kind {
-        DestructiveKind::CancelTask => theme.warning,
+        DestructiveKind::CancelTask | DestructiveKind::Quit => theme.warning,
         _ => theme.error,
     };
     let border_style = Style::default()
@@ -2949,6 +2949,11 @@ fn draw_confirm_modal(frame: &mut Frame, area: Rect, dialog: &ConfirmDialog, app
     fill_rect(buf, inside, base);
 
     let target_label = match &dialog.target {
+        TargetId::Application => format!(
+            "Active: {} PTY, {} Compose",
+            app.active_pty_count(),
+            app.running_compose_count(),
+        ),
         TargetId::Container { id, name } => {
             let short = &id[..id.len().min(12)];
             format!(
@@ -3044,14 +3049,8 @@ fn draw_confirm_modal(frame: &mut Frame, area: Rect, dialog: &ConfirmDialog, app
     }
 
     // Buttons: [ Cancel ] (default when !focus_confirm) and [ Confirm ]
-    let cancel_label = "[ Cancel ]";
-    let confirm_label = match dialog.kind {
-        DestructiveKind::RemoveContainer { .. } | DestructiveKind::RemoveImage => "[ Remove ]",
-        DestructiveKind::KillContainer => "[ Kill ]",
-        DestructiveKind::ComposeDown { .. } => "[ Down ]",
-        DestructiveKind::PruneUnused => "[ Prune ]",
-        DestructiveKind::CancelTask => "[ Stop Task ]",
-    };
+    let cancel_label = ConfirmDialog::CANCEL_LABEL;
+    let confirm_label = dialog.confirm_label();
 
     let cancel_style = if !dialog.focus_confirm {
         theme.focus_style()
@@ -3067,20 +3066,23 @@ fn draw_confirm_modal(frame: &mut Frame, area: Rect, dialog: &ConfirmDialog, app
         Style::default().bg(theme.canvas).fg(border_color)
     };
 
-    let total_btn_w = (cancel_label.len() + 3 + confirm_label.len()) as u16;
-    let start_x = inside.x + inside.width.saturating_sub(total_btn_w) / 2;
+    let Some((cancel_rect, confirm_rect)) =
+        confirm_button_rects(area, cancel_label.len() as u16, confirm_label.len() as u16)
+    else {
+        return;
+    };
     write_clipped(
         buf,
-        start_x,
-        btn_row,
+        cancel_rect.x,
+        cancel_rect.y,
         cancel_label.len(),
         cancel_label,
         cancel_style,
     );
     write_clipped(
         buf,
-        start_x + cancel_label.len() as u16 + 3,
-        btn_row,
+        confirm_rect.x,
+        confirm_rect.y,
         confirm_label.len(),
         confirm_label,
         confirm_style,

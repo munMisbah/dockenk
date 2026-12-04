@@ -16,7 +16,7 @@ use bollard::{
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use dockenk::{
-    app::{App, Modal},
+    app::{App, DestructiveKind, Modal},
     chrome::{floating_pty_modal_rect, inner},
     compose::ExplorerItem,
     docker::{BackendCommand, BackendEvent, spawn_docker_worker},
@@ -485,6 +485,16 @@ async fn interactive_pty_fallback_resize_hide_resume_exit_and_container_stop() -
         harness.assert_pty_size(&id, 1).await?;
         harness.ctrl('g');
         assert_eq!(harness.app.modal, Modal::None);
+        assert!(harness.app.pty_sessions[&id].minimized);
+        harness.key(KeyCode::Char('q'));
+        assert!(
+            matches!(&harness.app.modal, Modal::ConfirmDestructive(dialog)
+            if dialog.kind == DestructiveKind::Quit && !dialog.focus_confirm)
+        );
+        assert!(!harness.app.should_quit);
+        harness.key(KeyCode::Enter);
+        assert_eq!(harness.app.modal, Modal::None);
+        assert!(!harness.app.should_quit);
         assert!(harness.app.pty_sessions[&id].minimized);
         harness.app.handle_resize(120, 36);
         harness.key(KeyCode::Char('b'));

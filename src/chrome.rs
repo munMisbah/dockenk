@@ -472,6 +472,25 @@ pub fn confirm_modal_rect(area: Rect) -> Option<Rect> {
     Some(centered_rect(area, w, h))
 }
 
+/// Button rectangles shared by confirmation rendering and mouse input.
+pub fn confirm_button_rects(
+    area: Rect,
+    cancel_width: u16,
+    confirm_width: u16,
+) -> Option<(Rect, Rect)> {
+    let inside = inner(confirm_modal_rect(area)?);
+    let total = cancel_width.checked_add(3)?.checked_add(confirm_width)?;
+    if total > inside.width {
+        return None;
+    }
+    let x = inside.x + (inside.width - total) / 2;
+    let y = inside.bottom() - 1;
+    Some((
+        Rect::new(x, y, cancel_width, 1),
+        Rect::new(x + cancel_width + 3, y, confirm_width, 1),
+    ))
+}
+
 pub fn appearance_modal_rect(area: Rect) -> Option<Rect> {
     let area = bounded(area);
     if area.width < 40 || area.height < 10 {
@@ -656,6 +675,24 @@ mod tests {
         assert_eq!(large.width, 56);
         assert_eq!(large.height, 10);
         assert!(large.x > 0 && large.y > 0);
+    }
+
+    #[test]
+    fn confirmation_buttons_fit_at_minimum_and_have_no_small_screen_targets() {
+        for area in [Rect::new(0, 0, 35, 8), Rect::new(0, 0, 36, 7)] {
+            assert!(confirm_button_rects(area, 10, 8).is_none());
+        }
+        for area in [Rect::new(0, 0, 36, 8), Rect::new(5, 7, 120, 36)] {
+            let (cancel, confirm) = confirm_button_rects(area, 10, 8).unwrap();
+            let inside = inner(confirm_modal_rect(area).unwrap());
+            assert_eq!(cancel.intersection(inside), cancel);
+            assert_eq!(confirm.intersection(inside), confirm);
+            assert_eq!(cancel.width, 10);
+            assert_eq!(confirm.width, 8);
+            assert_eq!(confirm.x - cancel.right(), 3);
+            assert_eq!(cancel.y, inside.bottom() - 1);
+            assert_eq!(confirm.y, cancel.y);
+        }
     }
 
     #[test]

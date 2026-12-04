@@ -90,10 +90,12 @@ Shortcut satu karakter aktif saat kartu dashboard normal fokus; `q` tetap menjad
 | `d` / `P` | `Explorer` / `Images` | Hapus item terpilih (`d`) atau jalankan prune resource tak terpakai (`P`) dengan dialog konfirmasi |
 | `Alt+P` | Global Dashboard | Buka dialog **Appearance** (tema `Dark`/`Light`/`Terminal`, mode warna, profil ikon) |
 | `F1` | Global | Buka modal bantuan lengkap (menangguhkan dialog aktif tanpa membatalkan state) |
-| `q` / `Ctrl+Q` | Global Dashboard | Keluar dari Dockenk dengan pemulihan terminal & pembersihan sesi PTY terpusat |
+| `q` / `Ctrl+Q` | Global Dashboard | Keluar langsung tanpa PTY/Compose aktif; jika ada, dialog berfokus awal `Cancel` muncul sebelum cleanup |
 | Klik Kiri / Klik Tab | Mouse | Memfokuskan kartu yang diklik, memilih baris, atau mengganti tab `Logs`/`Env`/`Inspect` |
 | Scroll Wheel | Mouse | Menggulir isi kartu tepat di bawah kursor mouse **tanpa mencuri fokus** dari kartu aktif |
 | Drag Divider `⋮` / Scrollbar | Mouse | Mengubah rasio lebar kolom kiri–kanan atau menggeser thumb scrollbar internal 1-kolom |
+
+Konfirmasi keluar mencakup sesi PTY foreground/background dan seluruh task Compose yang masih antre atau berjalan. `Enter` awal, `Esc`, `c`, `n`, atau klik `Cancel` mempertahankan pekerjaan serta konteks sebelumnya. Pilih `Quit` lewat keyboard atau mouse untuk menutup sesi dan menghentikan worker; proses Compose dapat tertinggal dalam kondisi parsial. Di bawah `36×8`, konfirmasi diblokir sampai terminal diperbesar, tetapi `Esc` tetap membatalkan. Task yang selesai/gagal/dibatalkan tidak memicu guard.
 
 ## Konfigurasi
 
@@ -135,7 +137,11 @@ Socket default adalah `unix:///var/run/docker.sock`; gunakan `DOCKENK_TEST_DOCKE
 ```sh
 cargo build --locked --bin donk
 python3 scripts/test-terminal.py --binary target/debug/donk
+python3 scripts/test-exit-confirm.py --binary target/debug/donk
 ```
+
+[Smoke konfirmasi keluar](scripts/test-exit-confirm.py) menjalankan binary pada PTY nyata dengan API Docker dan CLI Compose fixture lokal: heartbeat proses harus terus maju setelah Cancel, konfirmasi diblokir di layar kecil, dan hanya Quit eksplisit yang menghentikan child serta memulihkan terminal. Tidak memerlukan akses socket Docker; pengujian Docker/exec yang benar-benar memakai daemon tetap dijalankan terpisah di CI.
+
 
 Tes endpoint TLS memakai CA/client/server sementara serta API fixture lokal, tanpa memerlukan daemon Docker. Dua tes CLI tambahan membutuhkan binary `docker` dan plugin Compose, tetapi tidak mengakses socket Docker pengguna:
 

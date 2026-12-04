@@ -85,6 +85,9 @@ jobs:
       - name: Test terminal lifecycle in real PTYs
         run: python3 scripts/test-terminal.py --binary target/release/donk
 
+      - name: Test exit confirmation with Compose fixture in real PTY
+        run: python3 scripts/test-exit-confirm.py --binary target/release/donk
+
       - name: Package binary and metadata
         id: package
         run: |

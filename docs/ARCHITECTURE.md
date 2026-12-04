@@ -154,6 +154,12 @@ sequenceDiagram
 - Event lifecycle Docker membuka ulang stats/logs/inspect untuk container terpilih dengan generasi baru, termasuk saat perubahan terjadi di luar Dockenk atau restart berakhir dengan status `running` yang sama. Event container lain tidak mereset telemetri aktif.
 - Refresh inventaris diserialkan dan event yang datang dalam jendela 300 ms tetap menjadwalkan refresh berikutnya, bukan dibuang. Ini menjaga perubahan terakhir dalam burst tetap terlihat.
 
+### Konfirmasi Keluar — Implementasi Saat Ini
+
+- `App` mencatat task Compose sejak command berhasil diantrekan, memakai ID yang sama sampai hasil terminal dari worker. Jenis task eksplisit membedakan Compose dari image pull; progress terlambat tidak menghidupkan kembali task yang sudah selesai.
+- Permintaan keluar dengan PTY hidup atau Compose antre/berjalan hanya membuka modal konfirmasi. Cancel memulihkan konteks modal/Help tanpa mengirim command; persetujuan eksplisit baru menutup PTY dan mengirim `Shutdown`. Event PTY yang datang terlambat tidak mengambil alih modal konfirmasi atau menghidupkan sesi yang telah berakhir.
+
+
 ## 6. Model State Produksi dan Invariant
 
 State aplikasi di dalam `App` dibagi menjadi empat domain yang memiliki batas mutasi tegas:

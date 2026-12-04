@@ -93,6 +93,13 @@ pub struct LayerProgress {
     pub total: u64,
 }
 
+/// Domain of a background task; never infer this from untrusted display titles.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum TaskKind {
+    Compose,
+    ImagePull,
+}
+
 /// Lifecycle state of an asynchronous background task.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum TaskStatus {
@@ -106,6 +113,7 @@ pub enum TaskStatus {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BackgroundTask {
     pub id: u64,
+    pub kind: TaskKind,
     pub title: String,
     pub status: TaskStatus,
     pub progress_percent: Option<u8>,
@@ -138,6 +146,7 @@ pub enum BackendCommand {
         action: LifecycleAction,
     },
     RunCompose {
+        task_id: u64,
         project: String,
         working_dir: Option<String>,
         config_files: Option<String>,
@@ -375,9 +384,8 @@ async fn run_docker_worker(
     let host_uri = resolve_docker_host(explicit_host);
     let mut docker: Option<Docker> = None;
     let mut active_telemetry: Vec<AbortHandle> = Vec::new();
-    let mut running_tasks: HashMap<u64, AbortHandle> = HashMap::new();
+    let mut running_tasks: HashMap<u64, (TaskKind, AbortHandle)> = HashMap::new();
     let mut active_ptys: HashMap<String, ActivePty> = HashMap::new();
-    let mut internal_task_id: u64 = 10_000;
 
     let (internal_refresh_tx, internal_refresh_rx) = mpsc::channel::<()>(8);
     let (docker_tx, mut docker_rx) = watch::channel(None);
@@ -489,16 +497,23 @@ async fn run_docker_worker(
                             }
                         });
                     }
-                    BackendCommand::RunCompose { project, working_dir, config_files, action } => {
+                    BackendCommand::RunCompose { task_id, project, working_dir, config_files, action } => {
                         if docker.is_none() {
+                            let _ = evt_tx.send(BackendEvent::TaskUpdated(BackgroundTask {
+                                id: task_id,
+                                kind: TaskKind::Compose,
+                                title: format!("compose {} ({})", action.label(), sanitize_untrusted_text(&project)),
+                                status: TaskStatus::Failed,
+                                progress_percent: None,
+                                layers: Vec::new(),
+                                last_output: "Docker daemon is not connected".to_string(),
+                            })).await;
                             let _ = evt_tx.send(BackendEvent::StatusNotice {
                                 message: "Docker daemon is not connected".to_string(),
                                 is_error: true,
                             }).await;
                             continue;
                         }
-                        internal_task_id = internal_task_id.saturating_add(1);
-                        let task_id = internal_task_id;
                         let tx = evt_tx.clone();
                         let refresh = internal_refresh_tx.clone();
                         let host_uri = host_uri.clone();
@@ -516,12 +531,13 @@ async fn run_docker_worker(
                             .await;
                         })
                         .abort_handle();
-                        running_tasks.insert(task_id, handle);
+                        running_tasks.insert(task_id, (TaskKind::Compose, handle));
                     }
                     BackendCommand::PullImage { reference, task_id } => {
                         let Some(client) = docker.clone() else {
                             let _ = evt_tx.send(BackendEvent::TaskUpdated(BackgroundTask {
                                 id: task_id,
+                                kind: TaskKind::ImagePull,
                                 title: format!("pull {}", sanitize_untrusted_text(&reference)),
                                 status: TaskStatus::Failed,
                                 progress_percent: None,
@@ -536,7 +552,7 @@ async fn run_docker_worker(
                             run_pull_image_task(client, reference, task_id, tx, refresh).await;
                         })
                         .abort_handle();
-                        running_tasks.insert(task_id, handle);
+                        running_tasks.insert(task_id, (TaskKind::ImagePull, handle));
                     }
                     BackendCommand::RemoveImage { image_id, force } => {
                         let Some(client) = docker.clone() else {
@@ -588,10 +604,11 @@ async fn run_docker_worker(
                         });
                     }
                     BackendCommand::CancelTask { task_id } => {
-                        if let Some(handle) = running_tasks.remove(&task_id) {
+                        if let Some((kind, handle)) = running_tasks.remove(&task_id) {
                             handle.abort();
                             let _ = evt_tx.send(BackendEvent::TaskUpdated(BackgroundTask {
                                 id: task_id,
+                                kind,
                                 title: format!("Task #{task_id}"),
                                 status: TaskStatus::Cancelled,
                                 progress_percent: None,
@@ -675,7 +692,7 @@ async fn run_docker_worker(
     for handle in active_telemetry {
         handle.abort();
     }
-    for (_, handle) in running_tasks {
+    for (_, (_, handle)) in running_tasks {
         handle.abort();
     }
     for (_, pty) in active_ptys {
@@ -1432,6 +1449,7 @@ async fn run_compose_task(
             let _ = evt_tx
                 .send(BackendEvent::TaskUpdated(BackgroundTask {
                     id: task_id,
+                    kind: TaskKind::Compose,
                     title,
                     status: TaskStatus::Failed,
                     progress_percent: None,
@@ -1460,6 +1478,7 @@ async fn run_compose_task(
         let _ = evt_tx
             .send(BackendEvent::TaskUpdated(BackgroundTask {
                 id: task_id,
+                kind: TaskKind::Compose,
                 title,
                 status: TaskStatus::Failed,
                 progress_percent: None,
@@ -1480,6 +1499,7 @@ async fn run_compose_task(
                 let _ = evt_tx
                     .send(BackendEvent::TaskUpdated(BackgroundTask {
                         id: task_id,
+                        kind: TaskKind::Compose,
                         title,
                         status: TaskStatus::Failed,
                         progress_percent: None,
@@ -1494,6 +1514,7 @@ async fn run_compose_task(
 
     let mut task = BackgroundTask {
         id: task_id,
+        kind: TaskKind::Compose,
         title,
         status: TaskStatus::Running,
         progress_percent: None,
@@ -1658,6 +1679,7 @@ async fn run_pull_image_task(
     let safe_ref = sanitize_untrusted_text(&reference);
     let mut task = BackgroundTask {
         id: task_id,
+        kind: TaskKind::ImagePull,
         title: format!("pull {safe_ref}"),
         status: TaskStatus::Running,
         progress_percent: Some(0),
@@ -2558,6 +2580,7 @@ mod tests {
                 .unwrap();
             let task = BackgroundTask {
                 id: 1,
+                kind: TaskKind::Compose,
                 title: "compose up (fixture)".to_string(),
                 status: TaskStatus::Running,
                 progress_percent: None,
@@ -2608,3 +2631,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod compose_tests;

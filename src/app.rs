@@ -16,14 +16,14 @@ use crate::{
     chrome::{
         BentoGeometry, BentoSplitRatios, InspectorTab, LayoutMode, MAX_BOTTOM_ROW_HEIGHT,
         MAX_LEFT_COL_WIDTH, MIN_BOTTOM_ROW_HEIGHT, MIN_LEFT_COL_WIDTH, PaneId,
-        appearance_modal_rect, compute_bento_geometry, confirm_modal_rect, floating_pty_modal_rect,
-        inner, input_modal_rect,
+        appearance_modal_rect, compute_bento_geometry, confirm_button_rects, confirm_modal_rect,
+        floating_pty_modal_rect, inner, input_modal_rect,
     },
     compose::{ComposeAction, ContainerSummary, ExplorerItem, group_containers},
     config::{self, UserConfig},
     docker::{
         BackendCommand, BackendEvent, BackgroundTask, ContainerInspectDetail, EnvVarEntry,
-        ImageSummary, LayerProgress, LifecycleAction, MountPointInfo, NetworkAttachment,
+        ImageSummary, LayerProgress, LifecycleAction, MountPointInfo, NetworkAttachment, TaskKind,
         TaskStatus,
     },
     field::Field,
@@ -54,6 +54,7 @@ pub enum TargetId {
         working_dir: Option<String>,
         config_files: Option<String>,
     },
+    Application,
     SystemPrune,
     TaskCancel {
         task_id: u64,
@@ -70,9 +71,10 @@ pub enum DestructiveKind {
     ComposeDown { remove_volumes: bool },
     PruneUnused,
     CancelTask,
+    Quit,
 }
 
-/// Confirmation modal state for high-risk Docker / Compose operations.
+/// Confirmation modal state for high-risk Docker / Compose operations or application exit.
 ///
 /// Invariant: newly constructed dialogs ALWAYS start with `focus_confirm = false`
 /// (i.e. initial focus on `[ Cancel ]`).
@@ -86,6 +88,8 @@ pub struct ConfirmDialog {
 }
 
 impl ConfirmDialog {
+    pub const CANCEL_LABEL: &'static str = "[ Cancel ]";
+
     pub fn new(
         title: impl Into<String>,
         message: impl Into<String>,
@@ -98,6 +102,17 @@ impl ConfirmDialog {
             target,
             kind,
             focus_confirm: false,
+        }
+    }
+
+    pub fn confirm_label(&self) -> &'static str {
+        match self.kind {
+            DestructiveKind::RemoveContainer { .. } | DestructiveKind::RemoveImage => "[ Remove ]",
+            DestructiveKind::KillContainer => "[ Kill ]",
+            DestructiveKind::ComposeDown { .. } => "[ Down ]",
+            DestructiveKind::PruneUnused => "[ Prune ]",
+            DestructiveKind::CancelTask => "[ Stop Task ]",
+            DestructiveKind::Quit => "[ Quit ]",
         }
     }
 }
@@ -139,6 +154,12 @@ pub enum Modal {
     },
     Appearance(AppearanceDraft),
     Help,
+}
+
+struct QuitReturn {
+    modal: Modal,
+    help_return: Option<Box<Modal>>,
+    help_scroll: usize,
 }
 
 /// Primary state owner for the Dockenk TUI cockpit.
@@ -221,6 +242,7 @@ pub struct App {
     cmd_tx: Option<Sender<BackendCommand>>,
     terminal_size: Rect,
     dragging_horizontal_divider: bool,
+    quit_return: Option<QuitReturn>,
 }
 
 impl App {
@@ -295,6 +317,7 @@ impl App {
             modal: Modal::None,
             help_return: None,
             help_scroll: 0,
+            quit_return: None,
 
             filter_field: Field::default(),
             pull_field: Field::default(),
@@ -532,6 +555,7 @@ impl App {
 
         self.tasks = vec![BackgroundTask {
             id: self.alloc_task_id(),
+            kind: TaskKind::ImagePull,
             title: "Pull postgres:17-alpine".to_string(),
             status: TaskStatus::Completed,
             progress_percent: Some(100),
@@ -574,6 +598,13 @@ impl App {
         self.pty_sessions
             .values()
             .filter(|s| s.exited.is_none())
+            .count()
+    }
+
+    pub(crate) fn running_compose_count(&self) -> usize {
+        self.tasks
+            .iter()
+            .filter(|task| task.kind == TaskKind::Compose && task.status == TaskStatus::Running)
             .count()
     }
 
@@ -726,7 +757,11 @@ impl App {
             }
             BackendEvent::TaskUpdated(task) => {
                 if let Some(existing) = self.tasks.iter_mut().find(|t| t.id == task.id) {
-                    *existing = task;
+                    // A late progress update must not revive a finished task.
+                    if existing.status == TaskStatus::Running || task.status != TaskStatus::Running
+                    {
+                        *existing = task;
+                    }
                 } else {
                     self.tasks.insert(0, task);
                     self.task_selected = 0;
@@ -750,9 +785,11 @@ impl App {
                 let safe_name = sanitize_untrusted_text(&container_name);
                 let safe_shell = sanitize_untrusted_text(&shell);
                 if let Some(existing) = self.pty_sessions.get_mut(&container_id) {
+                    if existing.exited.is_some() {
+                        return;
+                    }
                     existing.container_name = safe_name.clone();
                     existing.shell = safe_shell.clone();
-                    existing.exited = None;
                     existing.resize(rows, cols);
                 } else {
                     self.pty_sessions.insert(
@@ -766,8 +803,6 @@ impl App {
                         ),
                     );
                 }
-                self.active_pty_container = Some(container_id.clone());
-                self.modal = Modal::PtyBash { container_id };
                 self.status_message = format!("PTY connected: {safe_name} ({safe_shell})");
                 self.status_is_error = false;
                 self.geometry_valid = false;
@@ -1099,6 +1134,31 @@ impl App {
                 }
                 return;
             }
+            Modal::ConfirmDestructive(dialog) => {
+                if !self.geometry_valid
+                    || !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+                {
+                    return;
+                }
+                let Some((cancel, confirm)) = confirm_button_rects(
+                    self.current_terminal_area(),
+                    ConfirmDialog::CANCEL_LABEL.len() as u16,
+                    dialog.confirm_label().len() as u16,
+                ) else {
+                    return;
+                };
+                if cancel.contains((col, row).into()) {
+                    self.cancel_confirmation();
+                } else if confirm.contains((col, row).into()) {
+                    if let Modal::ConfirmDestructive(dialog) =
+                        std::mem::replace(&mut self.modal, Modal::None)
+                    {
+                        self.geometry_valid = false;
+                        self.execute_confirmed_action(dialog);
+                    }
+                }
+                return;
+            }
             Modal::None => {}
             _ => return,
         }
@@ -1392,10 +1452,7 @@ impl App {
         let fits = confirm_modal_rect(self.current_terminal_area()).is_some();
 
         if key.code == KeyCode::Esc {
-            self.modal = Modal::None;
-            self.geometry_valid = false;
-            self.status_message = "Action cancelled".to_string();
-            self.status_is_error = false;
+            self.cancel_confirmation();
             return;
         }
         if key.code == KeyCode::F(1) {
@@ -1411,6 +1468,12 @@ impl App {
             self.status_is_error = true;
             return;
         }
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return;
+        }
 
         let Modal::ConfirmDestructive(mut dialog) = std::mem::replace(&mut self.modal, Modal::None)
         else {
@@ -1423,9 +1486,7 @@ impl App {
                 self.modal = Modal::ConfirmDestructive(dialog);
             }
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('c') | KeyCode::Char('C') => {
-                self.geometry_valid = false;
-                self.status_message = "Action cancelled".to_string();
-                self.status_is_error = false;
+                self.cancel_confirmation();
             }
             KeyCode::Char('v') | KeyCode::Char('V') => {
                 match &mut dialog.kind {
@@ -1446,8 +1507,7 @@ impl App {
                 if dialog.focus_confirm {
                     self.execute_confirmed_action(dialog);
                 } else {
-                    self.status_message = "Action cancelled".to_string();
-                    self.status_is_error = false;
+                    self.cancel_confirmation();
                 }
             }
             _ => {
@@ -1458,6 +1518,7 @@ impl App {
 
     fn execute_confirmed_action(&mut self, dialog: ConfirmDialog) {
         match (dialog.target, dialog.kind) {
+            (TargetId::Application, DestructiveKind::Quit) => self.perform_quit(),
             (
                 TargetId::Container { id, name },
                 DestructiveKind::RemoveContainer { remove_volumes },
@@ -1500,18 +1561,12 @@ impl App {
                 },
                 DestructiveKind::ComposeDown { remove_volumes },
             ) => {
-                self.send_cmd(BackendCommand::RunCompose {
-                    project: project.clone(),
+                self.queue_compose(
+                    project,
                     working_dir,
                     config_files,
-                    action: ComposeAction::Down { remove_volumes },
-                });
-                self.status_message = if remove_volumes {
-                    format!("Running docker compose down -v for '{project}'...")
-                } else {
-                    format!("Running docker compose down for '{project}'...")
-                };
-                self.status_is_error = false;
+                    ComposeAction::Down { remove_volumes },
+                );
             }
             (TargetId::SystemPrune, DestructiveKind::PruneUnused) => {
                 self.send_cmd(BackendCommand::PruneUnused);
@@ -1716,6 +1771,7 @@ impl App {
                 0,
                 BackgroundTask {
                     id: task_id,
+                    kind: TaskKind::ImagePull,
                     title: format!("Pull {safe_ref}"),
                     status: TaskStatus::Running,
                     progress_percent: Some(0),
@@ -1785,48 +1841,14 @@ impl App {
             KeyCode::Enter | KeyCode::Char(' ') => {
                 self.geometry_valid = false;
                 match selected {
-                    0 => {
-                        self.send_cmd(BackendCommand::RunCompose {
-                            project: project.clone(),
-                            working_dir,
-                            config_files,
-                            action: ComposeAction::Up,
-                        });
-                        self.status_message =
-                            format!("Running docker compose up -d ({project})...");
-                        self.status_is_error = false;
-                    }
-                    1 => {
-                        self.send_cmd(BackendCommand::RunCompose {
-                            project: project.clone(),
-                            working_dir,
-                            config_files,
-                            action: ComposeAction::Restart,
-                        });
-                        self.status_message =
-                            format!("Running docker compose restart ({project})...");
-                        self.status_is_error = false;
-                    }
-                    2 => {
-                        self.send_cmd(BackendCommand::RunCompose {
-                            project: project.clone(),
-                            working_dir,
-                            config_files,
-                            action: ComposeAction::Pull,
-                        });
-                        self.status_message = format!("Running docker compose pull ({project})...");
-                        self.status_is_error = false;
-                    }
-                    3 => {
-                        self.send_cmd(BackendCommand::RunCompose {
-                            project: project.clone(),
-                            working_dir,
-                            config_files,
-                            action: ComposeAction::Build,
-                        });
-                        self.status_message =
-                            format!("Running docker compose build ({project})...");
-                        self.status_is_error = false;
+                    0..=3 => {
+                        let action = match selected {
+                            0 => ComposeAction::Up,
+                            1 => ComposeAction::Restart,
+                            2 => ComposeAction::Pull,
+                            _ => ComposeAction::Build,
+                        };
+                        self.queue_compose(project, working_dir, config_files, action);
                     }
                     _ => {
                         // Compose Down is destructive -> gate via ConfirmDialog (Cancel focused!).
@@ -2518,15 +2540,7 @@ impl App {
                     ..
                 } => {
                     let config_files = self.find_compose_config_files(&project);
-                    let safe = sanitize_untrusted_text(&project);
-                    self.send_cmd(BackendCommand::RunCompose {
-                        project,
-                        working_dir,
-                        config_files,
-                        action: ComposeAction::Up,
-                    });
-                    self.status_message = format!("Starting compose project '{safe}'...");
-                    self.status_is_error = false;
+                    self.queue_compose(project, working_dir, config_files, ComposeAction::Up);
                 }
                 ExplorerItem::StandaloneHeader { .. } => {}
             }
@@ -2587,15 +2601,7 @@ impl App {
                     ..
                 } => {
                     let config_files = self.find_compose_config_files(&project);
-                    let safe = sanitize_untrusted_text(&project);
-                    self.send_cmd(BackendCommand::RunCompose {
-                        project,
-                        working_dir,
-                        config_files,
-                        action: ComposeAction::Restart,
-                    });
-                    self.status_message = format!("Restarting compose project '{safe}'...");
-                    self.status_is_error = false;
+                    self.queue_compose(project, working_dir, config_files, ComposeAction::Restart);
                 }
                 ExplorerItem::StandaloneHeader { .. } => {}
             }
@@ -2918,17 +2924,111 @@ impl App {
         id
     }
 
-    fn send_cmd(&self, cmd: BackendCommand) {
-        if let Some(tx) = &self.cmd_tx {
-            let _ = tx.try_send(cmd);
+    fn send_cmd(&self, cmd: BackendCommand) -> bool {
+        self.cmd_tx
+            .as_ref()
+            .is_some_and(|tx| tx.try_send(cmd).is_ok())
+    }
+
+    fn queue_compose(
+        &mut self,
+        project: String,
+        working_dir: Option<String>,
+        config_files: Option<String>,
+        action: ComposeAction,
+    ) {
+        let task_id = self.alloc_task_id();
+        let title = format!(
+            "compose {} ({})",
+            action.label(),
+            sanitize_untrusted_text(&project)
+        );
+        let queued = self.send_cmd(BackendCommand::RunCompose {
+            task_id,
+            project,
+            working_dir,
+            config_files,
+            action,
+        });
+        let output = if queued {
+            "Queued Compose task..."
+        } else {
+            "Cannot queue Compose task: Docker command queue is full or disconnected"
+        };
+        self.tasks.insert(
+            0,
+            BackgroundTask {
+                id: task_id,
+                kind: TaskKind::Compose,
+                title,
+                status: if queued {
+                    TaskStatus::Running
+                } else {
+                    TaskStatus::Failed
+                },
+                progress_percent: None,
+                layers: Vec::new(),
+                last_output: output.to_string(),
+            },
+        );
+        self.task_selected = 0;
+        self.task_scroll = 0;
+        self.status_message = output.to_string();
+        self.status_is_error = !queued;
+    }
+
+    fn cancel_confirmation(&mut self) {
+        if let Some(origin) = self.quit_return.take() {
+            self.modal = origin.modal;
+            self.help_return = origin.help_return;
+            self.help_scroll = origin.help_scroll;
+        } else {
+            self.modal = Modal::None;
         }
+        self.geometry_valid = false;
+        self.status_message = "Action cancelled".to_string();
+        self.status_is_error = false;
     }
 
     fn request_quit(&mut self) {
-        // Close all active PTY sessions cleanly before shutting down backend.
-        let pty_ids: Vec<String> = self.pty_sessions.keys().cloned().collect();
-        for cid in pty_ids {
-            self.send_cmd(BackendCommand::ClosePty { container_id: cid });
+        // Ctrl+Q from help over an existing quit prompt returns to that same prompt.
+        if self.quit_return.is_some() {
+            self.modal = *self
+                .help_return
+                .take()
+                .expect("help over quit confirmation");
+            if let Modal::ConfirmDestructive(dialog) = &mut self.modal {
+                dialog.focus_confirm = false;
+            }
+            self.geometry_valid = false;
+            return;
+        }
+        if self.active_pty_count() == 0 && self.running_compose_count() == 0 {
+            self.perform_quit();
+            return;
+        }
+        self.quit_return = Some(QuitReturn {
+            modal: std::mem::replace(&mut self.modal, Modal::None),
+            help_return: self.help_return.take(),
+            help_scroll: self.help_scroll,
+        });
+        self.modal = Modal::ConfirmDestructive(ConfirmDialog::new(
+            "Confirm Quit",
+            "Close PTYs and stop Compose? Work may be incomplete.",
+            TargetId::Application,
+            DestructiveKind::Quit,
+        ));
+        self.geometry_valid = false;
+    }
+
+    fn perform_quit(&mut self) {
+        self.quit_return = None;
+        self.help_return = None;
+        self.modal = Modal::None;
+        for id in self.pty_sessions.keys() {
+            self.send_cmd(BackendCommand::ClosePty {
+                container_id: id.clone(),
+            });
         }
         self.send_cmd(BackendCommand::Shutdown);
         self.should_quit = true;
@@ -2995,6 +3095,7 @@ mod tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use tokio::sync::mpsc;
+    mod quit;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -3091,7 +3192,7 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_quit_closes_minimized_pty_before_shutdown() {
+    fn dashboard_quit_confirms_before_closing_minimized_pty() {
         for quit_key in [key(KeyCode::Char('q')), ctrl('q')] {
             let (tx, mut rx) = mpsc::channel(16);
             let mut app = App::new(Options::default(), None, true, None, Some(tx)).with_demo_data();
@@ -3106,6 +3207,18 @@ mod tests {
             assert_eq!(app.modal, Modal::None);
             assert!(app.pty_sessions[&id].minimized);
             app.handle_key(quit_key);
+            assert!(!app.should_quit);
+            assert!(matches!(&app.modal, Modal::ConfirmDestructive(dialog)
+                if dialog.kind == DestructiveKind::Quit && !dialog.focus_confirm));
+            assert!(rx.try_recv().is_err());
+            app.handle_key(key(KeyCode::Enter));
+            assert!(!app.should_quit);
+            assert_eq!(app.modal, Modal::None);
+            assert!(app.pty_sessions[&id].minimized);
+            assert!(rx.try_recv().is_err());
+            app.handle_key(quit_key);
+            app.handle_key(key(KeyCode::Tab));
+            app.handle_key(key(KeyCode::Enter));
             assert!(app.should_quit);
             assert!(matches!(
                 rx.try_recv(),
