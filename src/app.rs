@@ -640,6 +640,7 @@ impl App {
     pub fn apply_backend_event(&mut self, evt: BackendEvent) {
         match evt {
             BackendEvent::DaemonConnected { host, version } => {
+                let reconnecting = !self.daemon_connected;
                 self.host_display = sanitize_untrusted_text(&host);
                 self.daemon_version = Some(sanitize_untrusted_text(&version));
                 self.daemon_connected = true;
@@ -649,10 +650,17 @@ impl App {
                     self.host_display
                 );
                 self.status_is_error = false;
+                if reconnecting && self.selected_container_id.is_some() {
+                    self.select_container(self.selected_container_id.clone());
+                }
             }
             BackendEvent::DaemonError { host, message } => {
                 if !host.is_empty() {
                     self.host_display = sanitize_untrusted_text(&host);
+                }
+                if self.daemon_connected {
+                    // Invalidate queued telemetry while retaining the user's selected target.
+                    self.select_container(self.selected_container_id.clone());
                 }
                 self.daemon_connected = false;
                 self.status_message = sanitize_untrusted_text(&message);
@@ -3153,6 +3161,59 @@ mod tests {
             is_stderr: false,
         });
         assert_eq!(app.logs.visible_lines().len(), before_logs + 1);
+    }
+
+    #[test]
+    fn reconnect_restores_selected_telemetry_and_rejects_pre_disconnect_events() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut app = App::new(Options::default(), None, true, None, Some(tx)).with_demo_data();
+        app.daemon_connected = true;
+        let selected = app.selected_container_id.clone();
+        let old_generation = app.selection_gen;
+        assert!(selected.is_some());
+        app.apply_backend_event(BackendEvent::DaemonError {
+            host: "unix:///test.sock".to_string(),
+            message: "Docker event stream closed".to_string(),
+        });
+        assert!(!app.daemon_connected);
+        assert_eq!(app.selected_container_id, selected);
+        assert!(app.logs.visible_lines().is_empty());
+        assert_eq!(app.stats.current.cpu_percent, 0.0);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(BackendCommand::SelectContainer { generation, .. })
+                if generation != old_generation
+        ));
+
+        app.apply_backend_event(BackendEvent::DaemonConnected {
+            host: "unix:///test.sock".to_string(),
+            version: "27.0.0".to_string(),
+        });
+        assert!(app.daemon_connected);
+        assert_eq!(app.selected_container_id, selected);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(BackendCommand::SelectContainer { container_id, generation })
+                if container_id == selected && generation == app.selection_gen
+        ));
+        app.apply_backend_event(BackendEvent::ContainerLogLine {
+            generation: old_generation,
+            timestamp: None,
+            line: "old connection".to_string(),
+            is_stderr: false,
+        });
+        assert!(app.logs.visible_lines().is_empty());
+        app.apply_backend_event(BackendEvent::ContainerLogLine {
+            generation: app.selection_gen,
+            timestamp: None,
+            line: "reconnected".to_string(),
+            is_stderr: false,
+        });
+        assert_eq!(app.logs.visible_lines()[0].raw_sanitized, "reconnected");
+        assert!(
+            rx.try_recv().is_err(),
+            "mutating commands must not be replayed"
+        );
     }
 
     #[test]

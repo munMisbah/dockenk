@@ -23,6 +23,9 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.145"
 toml = { version = "1.2.1", default-features = false, features = ["std", "parse"] }
 
+[dev-dependencies]
+tokio = { version = "1", features = ["net"] }
+
 # Keep interactive `cargo run` responsive while retaining debug information
 # and assertions; unit tests retain the fast-to-compile unoptimized profile.
 [profile.dev]

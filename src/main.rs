@@ -243,9 +243,6 @@ fn run_tui(
     let mut last_size = session.size()?;
     app.handle_resize(last_size.width, last_size.height);
 
-    // Trigger initial snapshot fetch from Docker daemon.
-    let _ = cmd_tx.try_send(BackendCommand::RefreshAll);
-
     let mut decoder = InputDecoder::new();
     let mut dirty = true;
 

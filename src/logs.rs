@@ -9,7 +9,7 @@ pub const MAX_LOG_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum byte length of a single sanitized log line before truncation (16 KiB).
 pub const MAX_SINGLE_LINE_BYTES: usize = 16 * 1024;
 
-const TRUNCATED_SUFFIX: &str = " [… truncated]";
+pub(crate) const TRUNCATED_SUFFIX: &str = " [… truncated]";
 
 /// Classified log severity used for semantic highlighting in the Live Logs pane.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]

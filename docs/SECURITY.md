@@ -108,7 +108,7 @@ Untuk operasi tingkat stack (`docker compose up -d`, `down`, `restart`, `pull`, 
 2. **Validasi Label Project & Working Directory:** Nilai label `com.docker.compose.project`, `com.docker.compose.project.working_dir`, dan `com.docker.compose.project.config_files` yang dibaca dari metadata container berasal dari daemon dan tetap divalidasi:
    - Nama project tidak boleh kosong, tidak boleh diawali karakter `-` (mencegah *option injection* pada CLI), dan hanya boleh memuat karakter yang diizinkan spesifikasi Compose.
    - Path file konfigurasi dan direktori kerja harus berupa path absolut yang menunjuk ke file/direktori reguler yang ada di host.
-3. **Isolasi Output Subprocess:** Stream `stdout` dan `stderr` dari proses `docker compose` dibaca per baris secara berbatas, disanitasi melalui fungsi netralisasi karakter kontrol yang sama dengan `logs.rs`, lalu ditampilkan di kartu `Tasks & Pulling` (Panel 6) tanpa pernah membocorkan raw byte ke terminal utama.
+3. **Isolasi Output Subprocess:** Stream `stdout` dan `stderr` dari proses `docker compose` dibaca bersamaan secara incremental, dengan prefix mentah maksimum **16 KiB per baris** sebelum decoding UTF-8 dan sanitasi. Satu byte tambahan dicadangkan untuk membedakan terminator CRLF dari payload tepat pada batas. Sisa baris yang melebihi kuota di-*drain* hingga newline/EOF tanpa disimpan, ditandai `[… truncated]`, lalu pembacaan berlanjut ke baris berikutnya. Teks disanitasi melalui fungsi netralisasi karakter kontrol yang sama dengan `logs.rs` sebelum dikirim ke kartu `Tasks & Pulling` (Panel 6), tanpa pernah membocorkan raw byte ke terminal utama.
 
 ## 6. Batas Memori (DoS Prevention), Input Berbatas, dan Restorasi Terminal
 

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 use std::process::Stdio;
@@ -14,16 +15,20 @@ use bollard::image::{CreateImageOptions, ListImagesOptions, RemoveImageOptions};
 use bollard::models::{ContainerInspectResponse, EventMessage};
 use bollard::system::EventsOptions;
 use futures_util::StreamExt;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 
 use crate::compose::{ComposeAction, ContainerSummary, build_compose_args};
-use crate::logs::sanitize_untrusted_text;
+use crate::logs::{MAX_SINGLE_LINE_BYTES, TRUNCATED_SUFFIX, sanitize_untrusted_text};
 use crate::stats::{ContainerStatsSnapshot, format_bytes, from_bollard_stats};
 
 const DEFAULT_DOCKER_SOCKET: &str = "unix:///var/run/docker.sock";
+const DOCKER_RECONNECT_DELAY: Duration = Duration::from_secs(2);
+const DOCKER_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const DOCKER_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
+const INVENTORY_REFRESH_INTERVAL: Duration = Duration::from_millis(300);
 
 /// Summary of a local Docker image displayed in the `[4] Images` Bento card.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -400,7 +405,7 @@ pub fn spawn_docker_worker(
     evt_tx: mpsc::Sender<BackendEvent>,
 ) {
     tokio::spawn(async move {
-        run_docker_worker(host, cmd_rx, evt_tx).await;
+        run_docker_worker(host, cmd_rx, evt_tx, DOCKER_RECONNECT_DELAY).await;
     });
 }
 
@@ -408,29 +413,39 @@ async fn run_docker_worker(
     explicit_host: Option<String>,
     mut cmd_rx: mpsc::Receiver<BackendCommand>,
     evt_tx: mpsc::Sender<BackendEvent>,
+    reconnect_delay: Duration,
 ) {
     let host_uri = resolve_docker_host(explicit_host);
     let mut docker: Option<Docker> = None;
-    let mut events_handle: Option<AbortHandle> = None;
     let mut active_telemetry: Vec<AbortHandle> = Vec::new();
     let mut running_tasks: HashMap<u64, AbortHandle> = HashMap::new();
     let mut active_ptys: HashMap<String, ActivePty> = HashMap::new();
     let mut internal_task_id: u64 = 10_000;
 
-    let (internal_refresh_tx, mut internal_refresh_rx) = mpsc::channel::<()>(8);
-
-    // Attempt initial connection cleanly without ever panicking.
-    try_connect_and_bootstrap(
-        &host_uri,
-        &mut docker,
-        &mut events_handle,
-        &internal_refresh_tx,
-        &evt_tx,
-    )
-    .await;
+    let (internal_refresh_tx, internal_refresh_rx) = mpsc::channel::<()>(8);
+    let (docker_tx, mut docker_rx) = watch::channel(None);
+    let connection_task = tokio::spawn(supervise_docker_connection(
+        host_uri,
+        internal_refresh_rx,
+        docker_tx,
+        evt_tx.clone(),
+        reconnect_delay,
+    ));
 
     loop {
         tokio::select! {
+            biased;
+            changed = docker_rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                docker = docker_rx.borrow_and_update().clone();
+                if docker.is_none() {
+                    for handle in active_telemetry.drain(..) {
+                        handle.abort();
+                    }
+                }
+            }
             maybe_cmd = cmd_rx.recv() => {
                 let Some(cmd) = maybe_cmd else {
                     break;
@@ -440,27 +455,7 @@ async fn run_docker_worker(
                         break;
                     }
                     BackendCommand::RefreshAll => {
-                        if docker.is_none() {
-                            try_connect_and_bootstrap(
-                                &host_uri,
-                                &mut docker,
-                                &mut events_handle,
-                                &internal_refresh_tx,
-                                &evt_tx,
-                            )
-                            .await;
-                        } else if let Some(client) = docker.clone() {
-                            let tx = evt_tx.clone();
-                            let uri = host_uri.clone();
-                            tokio::spawn(async move {
-                                if let Err(err) = refresh_snapshot(&client, &tx).await {
-                                    let _ = tx.send(BackendEvent::DaemonError {
-                                        host: uri,
-                                        message: err,
-                                    }).await;
-                                }
-                            });
-                        }
+                        let _ = internal_refresh_tx.try_send(());
                     }
                     BackendCommand::SelectContainer { container_id, generation } => {
                         // Cancel previous container's Stats, Logs, and Inspect streams immediately.
@@ -706,21 +701,11 @@ async fn run_docker_worker(
                     }
                 }
             }
-            Some(()) = internal_refresh_rx.recv() => {
-                if let Some(client) = docker.clone() {
-                    let tx = evt_tx.clone();
-                    tokio::spawn(async move {
-                        let _ = refresh_snapshot(&client, &tx).await;
-                    });
-                }
-            }
         }
     }
 
     // Clean shutdown: abort all background tasks, event monitors, telemetry streams, and PTYs.
-    if let Some(handle) = events_handle {
-        handle.abort();
-    }
+    connection_task.abort();
     for handle in active_telemetry {
         handle.abort();
     }
@@ -732,84 +717,108 @@ async fn run_docker_worker(
     }
 }
 
-async fn try_connect_and_bootstrap(
-    host_uri: &str,
-    docker_slot: &mut Option<Docker>,
-    events_handle: &mut Option<AbortHandle>,
-    refresh_tx: &mpsc::Sender<()>,
-    evt_tx: &mpsc::Sender<BackendEvent>,
+async fn supervise_docker_connection(
+    host_uri: String,
+    mut refresh_rx: mpsc::Receiver<()>,
+    docker_tx: watch::Sender<Option<Docker>>,
+    evt_tx: mpsc::Sender<BackendEvent>,
+    reconnect_delay: Duration,
 ) {
-    match connect_docker_endpoint(host_uri) {
-        Ok(client) => match client.version().await {
-            Ok(ver) => {
-                let version = ver.version.unwrap_or_else(|| "unknown".to_string());
-                *docker_slot = Some(client.clone());
-                let _ = evt_tx
-                    .send(BackendEvent::DaemonConnected {
-                        host: host_uri.to_string(),
-                        version: sanitize_untrusted_text(&version),
-                    })
-                    .await;
+    loop {
+        let result = watch_docker_connection(&host_uri, &mut refresh_rx, &docker_tx, &evt_tx).await;
+        let Err(message) = result else {
+            return;
+        };
+        if docker_tx.send(None).is_err() {
+            return;
+        }
+        if evt_tx
+            .send(BackendEvent::DaemonError {
+                host: host_uri.clone(),
+                message: sanitize_untrusted_text(&format!("{message}; retrying Docker connection")),
+            })
+            .await
+            .is_err()
+        {
+            return;
+        }
 
-                if let Err(err) = refresh_snapshot(&client, evt_tx).await {
-                    let _ = evt_tx
-                        .send(BackendEvent::StatusNotice {
-                            message: sanitize_untrusted_text(&err),
-                            is_error: true,
-                        })
-                        .await;
+        tokio::select! {
+            _ = tokio::time::sleep(reconnect_delay) => {}
+            refresh = refresh_rx.recv() => {
+                if refresh.is_none() {
+                    return;
                 }
-
-                if let Some(old) = events_handle.take() {
-                    old.abort();
-                }
-                let ev_client = client.clone();
-                let ev_refresh = refresh_tx.clone();
-                let handle = tokio::spawn(async move {
-                    watch_docker_events(ev_client, ev_refresh).await;
-                })
-                .abort_handle();
-                *events_handle = Some(handle);
             }
-            Err(err) => {
-                *docker_slot = None;
-                let _ = evt_tx
-                    .send(BackendEvent::DaemonError {
-                        host: host_uri.to_string(),
-                        message: sanitize_untrusted_text(&format!("Docker ping failed: {err}")),
-                    })
-                    .await;
-            }
-        },
-        Err(err) => {
-            *docker_slot = None;
-            let _ = evt_tx
-                .send(BackendEvent::DaemonError {
-                    host: host_uri.to_string(),
-                    message: sanitize_untrusted_text(&err),
-                })
-                .await;
+            _ = evt_tx.closed() => return,
+            _ = docker_tx.closed() => return,
         }
     }
 }
 
-async fn watch_docker_events(client: Docker, refresh_tx: mpsc::Sender<()>) {
-    let mut stream = client.events(Some(EventsOptions::<String>::default()));
-    let mut last_refresh = Instant::now()
-        .checked_sub(Duration::from_secs(5))
-        .unwrap_or_else(Instant::now);
+async fn watch_docker_connection(
+    host_uri: &str,
+    refresh_rx: &mut mpsc::Receiver<()>,
+    docker_tx: &watch::Sender<Option<Docker>>,
+    evt_tx: &mpsc::Sender<BackendEvent>,
+) -> Result<(), String> {
+    let client = connect_docker_endpoint(host_uri)?;
+    let version = tokio::time::timeout(DOCKER_CONNECT_TIMEOUT, client.version())
+        .await
+        .map_err(|_| "Docker connection timed out".to_string())?
+        .map_err(|err| format!("Docker ping failed: {err}"))?
+        .version
+        .unwrap_or_else(|| "unknown".to_string());
 
-    while let Some(item) = stream.next().await {
-        match item {
-            Ok(ev) => {
-                if is_inventory_event(&ev) && last_refresh.elapsed() >= Duration::from_millis(300) {
-                    last_refresh = Instant::now();
-                    let _ = refresh_tx.try_send(());
+    // Publish the client before the UI can request its selected container again.
+    if docker_tx.send(Some(client.clone())).is_err()
+        || evt_tx
+            .send(BackendEvent::DaemonConnected {
+                host: host_uri.to_string(),
+                version: sanitize_untrusted_text(&version),
+            })
+            .await
+            .is_err()
+    {
+        return Ok(());
+    }
+
+    let mut events = client.events(Some(EventsOptions::<String>::default()));
+    let mut refresh_at = tokio::time::Instant::now();
+    let mut refresh_pending = true;
+    loop {
+        tokio::select! {
+            _ = evt_tx.closed() => return Ok(()),
+            _ = docker_tx.closed() => return Ok(()),
+            refresh = refresh_rx.recv() => {
+                if refresh.is_none() {
+                    return Ok(());
+                }
+                refresh_at = tokio::time::Instant::now();
+                refresh_pending = true;
+            }
+            item = events.next() => {
+                match item {
+                    Some(Ok(event)) if is_inventory_event(&event) => {
+                        // Preserve the trailing event inside the refresh window.
+                        if !refresh_pending {
+                            refresh_at = refresh_at.max(tokio::time::Instant::now());
+                            refresh_pending = true;
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(err)) => return Err(format!("Docker event stream failed: {err}")),
+                    None => return Err("Docker event stream closed".to_string()),
                 }
             }
-            Err(_) => {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                break;
+            _ = tokio::time::sleep_until(refresh_at), if refresh_pending => {
+                // Requests already queued are covered by this snapshot, not replayed individually.
+                while refresh_rx.try_recv().is_ok() {}
+                tokio::time::timeout(DOCKER_SNAPSHOT_TIMEOUT, refresh_snapshot(&client, evt_tx))
+                    .await
+                    .map_err(|_| "Docker inventory refresh timed out".to_string())??;
+                refresh_pending = false;
+                refresh_at = tokio::time::Instant::now() + INVENTORY_REFRESH_INTERVAL;
             }
         }
     }
@@ -1327,6 +1336,80 @@ async fn run_container_lifecycle(
     }
 }
 
+/// Retains a bounded raw prefix while draining the rest of each Compose output record.
+/// Partial records live here so selecting the other pipe cannot discard already consumed bytes.
+struct ComposeOutput<R> {
+    reader: BufReader<R>,
+    buffer: Vec<u8>,
+    overflow: bool,
+}
+
+impl<R: AsyncRead + Unpin> ComposeOutput<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+            buffer: Vec::new(),
+            overflow: false,
+        }
+    }
+
+    async fn next_line(&mut self) -> io::Result<Option<String>> {
+        loop {
+            let available = self.reader.fill_buf().await?;
+            if available.is_empty() {
+                return if self.buffer.is_empty() && !self.overflow {
+                    Ok(None)
+                } else {
+                    Ok(Some(self.finish_line()))
+                };
+            }
+
+            let newline = available.iter().position(|&byte| byte == b'\n');
+            let bytes = &available[..newline.unwrap_or(available.len())];
+            // One extra byte distinguishes an exact-limit CRLF record from an overlong line.
+            let retained = bytes
+                .len()
+                .min(MAX_SINGLE_LINE_BYTES + 1 - self.buffer.len());
+            if retained > 0 {
+                let needed = self.buffer.len() + retained;
+                if needed > self.buffer.capacity() {
+                    let capacity = needed.next_power_of_two().min(MAX_SINGLE_LINE_BYTES + 1);
+                    self.buffer.reserve_exact(capacity - self.buffer.len());
+                }
+                self.buffer.extend_from_slice(&bytes[..retained]);
+            }
+            self.overflow |= retained < bytes.len();
+            let consumed = newline.map_or(available.len(), |index| index + 1);
+            self.reader.consume(consumed);
+            if newline.is_some() {
+                return Ok(Some(self.finish_line()));
+            }
+        }
+    }
+
+    fn finish_line(&mut self) -> String {
+        if !self.overflow && self.buffer.last() == Some(&b'\r') {
+            self.buffer.pop();
+        }
+        let truncated = self.overflow || self.buffer.len() > MAX_SINGLE_LINE_BYTES;
+        let mut end = self.buffer.len().min(MAX_SINGLE_LINE_BYTES);
+        if truncated
+            && let Err(error) = std::str::from_utf8(&self.buffer[..end])
+            && error.error_len().is_none()
+        {
+            end = error.valid_up_to();
+        }
+        let mut clean =
+            sanitize_untrusted_text(String::from_utf8_lossy(&self.buffer[..end]).as_ref());
+        if truncated && !clean.ends_with(TRUNCATED_SUFFIX) {
+            clean.push_str(TRUNCATED_SUFFIX);
+        }
+        self.buffer.clear();
+        self.overflow = false;
+        clean
+    }
+}
+
 async fn run_compose_task(
     task_id: u64,
     project: String,
@@ -1422,7 +1505,13 @@ async fn run_compose_task(
         layers: Vec::new(),
         last_output: "Starting docker compose...".to_string(),
     };
-    let _ = evt_tx.send(BackendEvent::TaskUpdated(task.clone())).await;
+    if evt_tx
+        .send(BackendEvent::TaskUpdated(task.clone()))
+        .await
+        .is_err()
+    {
+        return;
+    }
 
     // Never invoke sh -c: execute binary directly with explicit argv vector and null stdin.
     let mut cmd = Command::new("docker");
@@ -1440,7 +1529,7 @@ async fn run_compose_task(
         cmd.current_dir(dir);
     }
 
-    let mut child = match cmd.spawn() {
+    let child = match cmd.spawn() {
         Ok(c) => c,
         Err(err) => {
             task.status = TaskStatus::Failed;
@@ -1456,36 +1545,60 @@ async fn run_compose_task(
         }
     };
 
-    let (line_tx, mut line_rx) = mpsc::channel::<String>(64);
-    if let Some(stdout) = child.stdout.take() {
-        let tx = line_tx.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if tx.send(line).await.is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    if let Some(stderr) = child.stderr.take() {
-        let tx = line_tx.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if tx.send(line).await.is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    drop(line_tx);
+    monitor_compose_child(child, task, evt_tx, refresh_tx).await;
+}
 
-    while let Some(raw_line) = line_rx.recv().await {
-        let clean = sanitize_untrusted_text(&raw_line);
-        if !clean.is_empty() {
-            task.last_output = clean;
-            let _ = evt_tx.send(BackendEvent::TaskUpdated(task.clone())).await;
+async fn monitor_compose_child(
+    mut child: Child,
+    mut task: BackgroundTask,
+    evt_tx: mpsc::Sender<BackendEvent>,
+    refresh_tx: mpsc::Sender<()>,
+) {
+    let mut stdout = ComposeOutput::new(child.stdout.take().expect("Compose stdout must be piped"));
+    let mut stderr = ComposeOutput::new(child.stderr.take().expect("Compose stderr must be piped"));
+    let mut stdout_open = true;
+    let mut stderr_open = true;
+    while stdout_open || stderr_open {
+        let line = tokio::select! {
+            result = stdout.next_line(), if stdout_open => {
+                if !matches!(&result, Ok(Some(_))) {
+                    stdout_open = false;
+                }
+                result
+            }
+            result = stderr.next_line(), if stderr_open => {
+                if !matches!(&result, Ok(Some(_))) {
+                    stderr_open = false;
+                }
+                result
+            }
+        };
+        match line {
+            Ok(Some(clean)) if !clean.is_empty() => {
+                task.last_output = clean;
+                if evt_tx
+                    .send(BackendEvent::TaskUpdated(task.clone()))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(_) => {}
+            Err(err) => {
+                let _ = child.kill().await;
+                task.status = TaskStatus::Failed;
+                task.last_output =
+                    sanitize_untrusted_text(&format!("Failed to read Compose output: {err}"));
+                let _ = evt_tx.send(BackendEvent::TaskUpdated(task.clone())).await;
+                let _ = evt_tx
+                    .send(BackendEvent::StatusNotice {
+                        message: format!("Failed {}: {}", task.title, task.last_output),
+                        is_error: true,
+                    })
+                    .await;
+                return;
+            }
         }
     }
 
@@ -1935,6 +2048,241 @@ async fn try_start_shell_exec(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    };
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{UnixListener, UnixStream};
+    use tokio::task::{JoinHandle, JoinSet};
+
+    struct TestSocket(std::path::PathBuf);
+
+    impl TestSocket {
+        fn new() -> Self {
+            static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "dockenk-connection-{}-{}",
+                std::process::id(),
+                NEXT_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> std::path::PathBuf {
+            self.0.join("docker.sock")
+        }
+    }
+
+    impl Drop for TestSocket {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum EventAction {
+        Inventory,
+        End,
+        Break,
+    }
+
+    struct TestDaemon {
+        path: std::path::PathBuf,
+        name: Arc<Mutex<String>>,
+        control: watch::Sender<EventAction>,
+        requests: mpsc::Receiver<String>,
+        events: mpsc::Receiver<()>,
+        task: JoinHandle<()>,
+    }
+
+    impl TestDaemon {
+        fn start(path: &Path, name: &str, stall_version: bool) -> Self {
+            let listener = UnixListener::bind(path).unwrap();
+            let name = Arc::new(Mutex::new(name.to_string()));
+            let server_name = name.clone();
+            let (control, _) = watch::channel(EventAction::Inventory);
+            let server_control = control.clone();
+            let (requests_tx, requests) = mpsc::channel(64);
+            let (events_tx, events) = mpsc::channel(8);
+            let task = tokio::spawn(async move {
+                let mut handlers = JoinSet::new();
+                loop {
+                    tokio::select! {
+                        accepted = listener.accept() => {
+                            let (stream, _) = accepted.unwrap();
+                            handlers.spawn(serve_test_request(
+                                stream,
+                                server_name.clone(),
+                                server_control.subscribe(),
+                                requests_tx.clone(),
+                                events_tx.clone(),
+                                stall_version,
+                            ));
+                        }
+                        Some(_) = handlers.join_next() => {}
+                    }
+                }
+            });
+            Self {
+                path: path.to_path_buf(),
+                name,
+                control,
+                requests,
+                events,
+                task,
+            }
+        }
+
+        async fn wait_for_events(&mut self) {
+            tokio::time::timeout(Duration::from_secs(2), self.events.recv())
+                .await
+                .expect("Docker events should attach")
+                .expect("test daemon should stay open");
+        }
+
+        fn change_inventory(&self, name: &str) {
+            *self.name.lock().unwrap() = name.to_string();
+            self.control.send(EventAction::Inventory).unwrap();
+        }
+    }
+
+    impl Drop for TestDaemon {
+        fn drop(&mut self) {
+            self.task.abort();
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    async fn serve_test_request(
+        stream: UnixStream,
+        name: Arc<Mutex<String>>,
+        mut control: watch::Receiver<EventAction>,
+        requests: mpsc::Sender<String>,
+        events: mpsc::Sender<()>,
+        stall_version: bool,
+    ) {
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        if reader.read_line(&mut line).await.unwrap() == 0 {
+            return;
+        }
+        let route = line
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .split('?')
+            .next()
+            .unwrap()
+            .to_string();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        let _ = requests.try_send(route.clone());
+        let mut stream = reader.into_inner();
+        if route.ends_with("/version") && stall_version {
+            std::future::pending::<()>().await;
+        }
+        if route.ends_with("/events") {
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .await
+                .unwrap();
+            let _ = events.send(()).await;
+            while control.changed().await.is_ok() {
+                let action = *control.borrow_and_update();
+                let chunk = match action {
+                    EventAction::Inventory => {
+                        let event = "{\"Type\":\"container\",\"Action\":\"start\"}\n";
+                        format!("{:x}\r\n{event}\r\n", event.len())
+                    }
+                    EventAction::End => "0\r\n\r\n".to_string(),
+                    EventAction::Break => "10\r\n{".to_string(),
+                };
+                if stream.write_all(chunk.as_bytes()).await.is_err() {
+                    return;
+                }
+                if !matches!(action, EventAction::Inventory) {
+                    return;
+                }
+            }
+            return;
+        }
+        let body = if route.ends_with("/version") {
+            "{\"Version\":\"27.0.0\"}".to_string()
+        } else if route.ends_with("/containers/json") {
+            serde_json::json!([{
+                "Id": "fixture-container",
+                "Names": [format!("/{}", name.lock().unwrap())],
+                "Image": "alpine:latest",
+                "State": "running",
+                "Status": "Up 1 second"
+            }])
+            .to_string()
+        } else if route.ends_with("/images/json") {
+            "[]".to_string()
+        } else if route.ends_with("/system/df") {
+            "{}".to_string()
+        } else {
+            panic!("unexpected Docker request: {route}");
+        };
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+    }
+
+    fn start_test_worker(
+        path: &Path,
+    ) -> (
+        mpsc::Sender<BackendCommand>,
+        mpsc::Receiver<BackendEvent>,
+        JoinHandle<()>,
+    ) {
+        let (cmd_tx, cmd_rx) = mpsc::channel(16);
+        let (evt_tx, evt_rx) = mpsc::channel(64);
+        let worker = tokio::spawn(run_docker_worker(
+            Some(format!("unix://{}", path.display())),
+            cmd_rx,
+            evt_tx,
+            Duration::from_millis(20),
+        ));
+        (cmd_tx, evt_rx, worker)
+    }
+
+    async fn next_event(
+        events: &mut mpsc::Receiver<BackendEvent>,
+        matches: impl Fn(&BackendEvent) -> bool,
+    ) -> BackendEvent {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let event = events.recv().await.expect("worker should stay open");
+                if matches(&event) {
+                    return event;
+                }
+            }
+        })
+        .await
+        .expect("expected Docker event should arrive")
+    }
+
+    async fn stop_test_worker(commands: mpsc::Sender<BackendCommand>, worker: JoinHandle<()>) {
+        commands.send(BackendCommand::Shutdown).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), worker)
+            .await
+            .expect("shutdown must not wait for Docker I/O or retry timers")
+            .unwrap();
+    }
+
+    fn has_container(event: &BackendEvent, name: &str) -> bool {
+        matches!(event, BackendEvent::SnapshotUpdated { containers, .. }
+            if containers.iter().any(|container| container.name == name))
+    }
 
     #[test]
     fn sensitive_env_detection_and_sanitization() {
@@ -2011,5 +2359,245 @@ mod tests {
             .send(BackendCommand::Shutdown)
             .await
             .expect("shutdown should send cleanly");
+    }
+
+    #[tokio::test]
+    async fn worker_recovers_when_daemon_starts_late_and_restarts() {
+        let socket = TestSocket::new();
+        let path = socket.path();
+        let (commands, mut events, worker) = start_test_worker(&path);
+        next_event(&mut events, |event| {
+            matches!(event, BackendEvent::DaemonError { .. })
+        })
+        .await;
+
+        let mut daemon = TestDaemon::start(&path, "first", false);
+        next_event(&mut events, |event| {
+            matches!(event, BackendEvent::DaemonConnected { .. })
+        })
+        .await;
+        next_event(&mut events, |event| has_container(event, "first")).await;
+        daemon.wait_for_events().await;
+        drop(daemon);
+        next_event(&mut events, |event| {
+            matches!(event, BackendEvent::DaemonError { .. })
+        })
+        .await;
+
+        let _restored = TestDaemon::start(&path, "restored", false);
+        next_event(&mut events, |event| {
+            matches!(event, BackendEvent::DaemonConnected { .. })
+        })
+        .await;
+        next_event(&mut events, |event| has_container(event, "restored")).await;
+        stop_test_worker(commands, worker).await;
+    }
+
+    #[tokio::test]
+    async fn worker_reconnects_after_event_stream_eof_and_error() {
+        let socket = TestSocket::new();
+        let mut daemon = TestDaemon::start(&socket.path(), "live", false);
+        let (commands, mut events, worker) = start_test_worker(&socket.path());
+        next_event(&mut events, |event| has_container(event, "live")).await;
+
+        for action in [EventAction::End, EventAction::Break] {
+            daemon.wait_for_events().await;
+            daemon.control.send(action).unwrap();
+            next_event(&mut events, |event| {
+                matches!(event, BackendEvent::DaemonError { .. })
+            })
+            .await;
+            next_event(&mut events, |event| {
+                matches!(event, BackendEvent::DaemonConnected { .. })
+            })
+            .await;
+            next_event(&mut events, |event| has_container(event, "live")).await;
+        }
+        stop_test_worker(commands, worker).await;
+    }
+
+    #[tokio::test]
+    async fn inventory_refresh_preserves_trailing_event_inside_throttle_window() {
+        let socket = TestSocket::new();
+        let mut daemon = TestDaemon::start(&socket.path(), "first", false);
+        let (commands, mut events, worker) = start_test_worker(&socket.path());
+        next_event(&mut events, |event| has_container(event, "first")).await;
+        daemon.wait_for_events().await;
+
+        daemon.change_inventory("second");
+        next_event(&mut events, |event| has_container(event, "second")).await;
+        daemon.change_inventory("third");
+        next_event(&mut events, |event| has_container(event, "third")).await;
+        stop_test_worker(commands, worker).await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_does_not_wait_for_unresponsive_daemon() {
+        let socket = TestSocket::new();
+        let mut daemon = TestDaemon::start(&socket.path(), "stalled", true);
+        let (commands, _events, worker) = start_test_worker(&socket.path());
+        let request = tokio::time::timeout(Duration::from_secs(2), daemon.requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(request.ends_with("/version"));
+        stop_test_worker(commands, worker).await;
+    }
+
+    #[tokio::test]
+    async fn compose_output_respects_limit_crlf_and_unterminated_eof() {
+        for ending in ["\n", "\r\n", ""] {
+            for length in [
+                MAX_SINGLE_LINE_BYTES - 1,
+                MAX_SINGLE_LINE_BYTES,
+                MAX_SINGLE_LINE_BYTES + 1,
+            ] {
+                let mut input = vec![b'x'; length];
+                input.extend_from_slice(ending.as_bytes());
+                let mut output = ComposeOutput::new(input.as_slice());
+                let mut expected = "x".repeat(length.min(MAX_SINGLE_LINE_BYTES));
+                if length > MAX_SINGLE_LINE_BYTES {
+                    expected.push_str(TRUNCATED_SUFFIX);
+                }
+                assert_eq!(output.next_line().await.unwrap(), Some(expected));
+                assert!(output.next_line().await.unwrap().is_none());
+                assert!(output.buffer.capacity() <= MAX_SINGLE_LINE_BYTES + 1);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn compose_output_preserves_fragmented_utf8_and_sanitizes_controls() {
+        let (mut writer, stream) = tokio::io::duplex(2);
+        let producer = tokio::spawn(async move {
+            for byte in "€\r\n\n尾\n\x1b]52;c;bad\x07safe\0\n".bytes() {
+                writer.write_all(&[byte]).await.unwrap();
+            }
+        });
+        let mut output = ComposeOutput::new(stream);
+        for expected in ["€", "", "尾", "safe"] {
+            assert_eq!(output.next_line().await.unwrap().as_deref(), Some(expected));
+        }
+        assert!(output.next_line().await.unwrap().is_none());
+        producer.await.unwrap();
+
+        let prefix = "a".repeat(MAX_SINGLE_LINE_BYTES - 1);
+        let input = format!("{prefix}€tail\n");
+        let mut output = ComposeOutput::new(input.as_bytes());
+        assert_eq!(
+            output.next_line().await.unwrap(),
+            Some(format!("{prefix}{TRUNCATED_SUFFIX}"))
+        );
+
+        let mut output = ComposeOutput::new(&b"\xffA\nnext\n"[..]);
+        assert_eq!(output.next_line().await.unwrap().as_deref(), Some("�A"));
+        assert_eq!(output.next_line().await.unwrap().as_deref(), Some("next"));
+    }
+
+    #[tokio::test]
+    async fn compose_output_preserves_partial_line_when_read_is_cancelled() {
+        let (mut writer, stream) = tokio::io::duplex(32);
+        writer.write_all(b"prefix:\xe2").await.unwrap();
+        let mut output = ComposeOutput::new(stream);
+        {
+            let read = output.next_line();
+            tokio::pin!(read);
+            assert!(futures_util::poll!(read.as_mut()).is_pending());
+        }
+        writer.write_all(b"\x82\xac-tail\n").await.unwrap();
+        writer.shutdown().await.unwrap();
+        assert_eq!(
+            output.next_line().await.unwrap().as_deref(),
+            Some("prefix:€-tail")
+        );
+        assert!(output.next_line().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn compose_output_drains_oversized_record_and_reads_the_following_line() {
+        let mut input = vec![b'x'; 1024 * 1024];
+        input.extend_from_slice(b"\nafter\n");
+        let mut output = ComposeOutput::new(input.as_slice());
+        assert_eq!(
+            output.next_line().await.unwrap(),
+            Some(format!(
+                "{}{TRUNCATED_SUFFIX}",
+                "x".repeat(MAX_SINGLE_LINE_BYTES)
+            ))
+        );
+        assert!(output.buffer.capacity() <= MAX_SINGLE_LINE_BYTES + 1);
+        assert_eq!(output.next_line().await.unwrap().as_deref(), Some("after"));
+        assert!(output.next_line().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn compose_child_drains_both_pipes_and_preserves_exit_status() {
+        for exit_code in [0, 7] {
+            // Isolated output producer; the production Compose runner never invokes a shell.
+            let child = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(
+                    "i=0; while [ \"$i\" -lt 256 ]; do \
+                     printf '%4096s' x; printf '%4096s' y >&2; i=$((i+1)); done; \
+                     printf '\\nstdout-after\\n'; printf '\\nstderr-after\\n' >&2; exit \"$1\"",
+                )
+                .arg("compose-output-fixture")
+                .arg(exit_code.to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let task = BackgroundTask {
+                id: 1,
+                title: "compose up (fixture)".to_string(),
+                status: TaskStatus::Running,
+                progress_percent: None,
+                layers: Vec::new(),
+                last_output: String::new(),
+            };
+            let (evt_tx, mut events) = mpsc::channel(8);
+            let (refresh_tx, mut refreshes) = mpsc::channel(1);
+            let worker = tokio::spawn(monitor_compose_child(child, task, evt_tx, refresh_tx));
+            let mut truncated = 0;
+            let mut stdout_after = false;
+            let mut stderr_after = false;
+            let mut final_status = None;
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while let Some(event) = events.recv().await {
+                    if let BackendEvent::TaskUpdated(task) = event {
+                        if task.status == TaskStatus::Running {
+                            assert!(
+                                task.last_output.len()
+                                    <= MAX_SINGLE_LINE_BYTES + TRUNCATED_SUFFIX.len()
+                            );
+                            truncated += usize::from(task.last_output.ends_with(TRUNCATED_SUFFIX));
+                            stdout_after |= task.last_output == "stdout-after";
+                            stderr_after |= task.last_output == "stderr-after";
+                        } else {
+                            final_status = Some(task.status);
+                            if exit_code == 0 {
+                                assert_eq!(task.progress_percent, Some(100));
+                            } else {
+                                assert!(task.last_output.ends_with("(exit 7)"));
+                            }
+                        }
+                    }
+                }
+                worker.await.unwrap();
+            })
+            .await
+            .expect("both pipes must drain without deadlock");
+            assert_eq!(truncated, 2);
+            assert!(stdout_after && stderr_after);
+            if exit_code == 0 {
+                assert_eq!(final_status, Some(TaskStatus::Completed));
+                assert_eq!(refreshes.try_recv(), Ok(()));
+            } else {
+                assert_eq!(final_status, Some(TaskStatus::Failed));
+                assert!(refreshes.try_recv().is_err());
+            }
+        }
     }
 }

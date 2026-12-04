@@ -146,6 +146,13 @@ sequenceDiagram
 3. **Penolakan Pesan In-Flight yang Stale:** Setiap `BackendEvent::StatsUpdated`, `BackendEvent::LogBatch`, dan `BackendEvent::InspectLoaded` membawa pasangan `(ContainerId, u64)` (`selection_gen`). Jika pesan dari Container A sudah terlanjur berada di antrean `mpsc` tepat saat pengguna pindah ke Container B, `App` membuang pesan tersebut dalam waktu $O(1)$ karena `event.gen != app.selection_gen`.
 4. **Pause Stream Saat Tidak Diperlukan:** Jika pengguna menutup koneksi atau container berstatus `exited`/`dead`, stream `stats` tidak di-polling berulang kali; hanya snapshot `inspect` dan log historis terakhir (`follow: false`) yang dimuat.
 
+### Pemulihan Koneksi Docker — Implementasi Saat Ini
+
+- Supervisor koneksi berjalan di task terpisah dari penerima `BackendCommand`; shutdown tidak menunggu daemon atau timer retry. Status klien aktif dibagikan melalui kanal `watch`, sedangkan input dan rendering tetap di thread UI.
+- Kegagalan koneksi, kegagalan snapshot, serta error/EOF pada stream event memicu status terputus dan percobaan ulang setiap 2 detik. Request versi dibatasi 5 detik dan pembaruan inventaris 10 detik.
+- Saat pulih, supervisor mengambil snapshot baru dan `App` membuka ulang telemetri target yang masih dipilih dengan generasi baru. Event telemetri dari sebelum disconnect ditolak; aksi mutasi dan shell tidak diputar ulang.
+- Refresh inventaris diserialkan dan event yang datang dalam jendela 300 ms tetap menjadwalkan refresh berikutnya, bukan dibuang. Ini menjaga perubahan terakhir dalam burst tetap terlihat.
+
 ## 6. Model State Produksi dan Invariant
 
 State aplikasi di dalam `App` dibagi menjadi empat domain yang memiliki batas mutasi tegas:
