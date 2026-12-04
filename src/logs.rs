@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 /// Maximum number of sanitized log lines kept per active container buffer.
@@ -125,6 +126,17 @@ pub fn sanitize_untrusted_text(raw: &str) -> String {
     }
 
     out
+}
+
+/// Same normalization as `sanitize_untrusted_text`, borrowing ordinary metadata.
+pub fn sanitize_untrusted_text_cow(raw: &str) -> Cow<'_, str> {
+    if raw.len() <= MAX_SINGLE_LINE_BYTES
+        && !raw.chars().any(|ch| ch.is_control() || is_bidi_control(ch))
+    {
+        Cow::Borrowed(raw)
+    } else {
+        Cow::Owned(sanitize_untrusted_text(raw))
+    }
 }
 
 fn skip_esc_sequence<I: Iterator<Item = char>>(chars: &mut std::iter::Peekable<I>) {

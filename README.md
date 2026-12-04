@@ -2,7 +2,7 @@
 
 Cockpit manajemen **Docker & Docker Compose** bergaya *"Swiss Army Knife"* di terminal (TUI). Dibangun dengan **Rust**, **Ratatui**, **Tokio**, dan **Bollard**, mewarisi DNA visual bersih dari **Notefart (`naf`)** dan **superfile**.
 
-**v0.1.0-draft** saat ini berada pada **tahap spesifikasi dan perancangan arsitektur awal** untuk GNU/Linux x86_64. Isi mockup dan kontrak di bawah merepresentasikan target desain yang disepakati, bukan klaim fitur yang sudah terimplementasi penuh.
+**v0.1.0** adalah runtime pengembangan untuk GNU/Linux x86_64. Mockup dan spesifikasi di bawah tetap merupakan target produk, bukan klaim semua fitur atau seluruh milestone rilis telah selesai. Inventori global Networks/Volumes tersedia dalam mode read-only; penghapusan resource individual belum tersedia.
 
 [Mockup Antarmuka](#mockup-antarmuka) · [Keunggulan](#keunggulan) · [Mulai cepat](#mulai-cepat) · [Interaksi & Shortcut](#interaksi--shortcut) · [Konfigurasi](#konfigurasi) · [Pengujian](#pengujian) · [Batasan Desain](#batasan-desain) · [Dokumentasi](#dokumentasi)
 
@@ -49,7 +49,7 @@ Dockenk menyatukan seluruh siklus kerja container ke dalam **Layout Bento 6-Kart
 
 ## Mulai cepat
 
-Jalankan binary **`donk`** dari terminal yang memiliki akses ke daemon Docker (atau build langsung dari source crate `dockenk` saat kode implementasi tersedia):
+Jalankan binary **`donk`** dari terminal yang memiliki akses ke daemon Docker, atau build dari source crate `dockenk`:
 
 ```sh
 donk                                       # koneksi ke socket Docker default (/var/run/docker.sock)
@@ -86,6 +86,9 @@ Shortcut satu karakter aktif saat kartu dashboard normal fokus; `q` tetap menjad
 | `c` | `Explorer` (Compose) | Buka menu aksi cepat **Docker Compose** (`up -d`, `down`, `restart`, `pull`, `build`) |
 | `f` / `j` / `/` (`Ctrl+F`) | `Live Logs & Inspector` | Toggle auto-follow stream log (`f`), JSON pretty-print (`j`), atau filter/search log (`/` / `Ctrl+F`) |
 | `[` / `]` atau Klik Tab | `Live Logs & Inspector` | Pindah antar-tab `Logs`, `Env` (`m` untuk toggle masking rahasia), dan `Inspect/Mounts` |
+| `[` / `]` atau `Alt+Left/Right` / Klik Tab | `Networks & Mounts` | Pilih `Context`, daftar global `Networks`, atau daftar global `Volumes` |
+| `Enter` / Klik Baris | Daftar global Networks/Volumes | Buka detail resource; `Esc` / `q` / klik `[Esc] Close` kembali; `F1` mempertahankan posisi detail |
+| `F5` / Klik `[F5]` | Inventori / Detail Resource | Refresh; panah kiri/kanan pada detail menggulir nilai/path panjang |
 | `p` | `Images` / Global | Buka dialog Pull Image baru dengan pelacakan progress per-layer di kartu `Tasks` |
 | `d` / `P` | `Explorer` / `Images` | Hapus item terpilih (`d`) atau jalankan prune resource tak terpakai (`P`) dengan dialog konfirmasi |
 | `Alt+P` | Global Dashboard | Buka dialog **Appearance** (tema `Dark`/`Light`/`Terminal`, mode warna, profil ikon) |
@@ -96,6 +99,12 @@ Shortcut satu karakter aktif saat kartu dashboard normal fokus; `q` tetap menjad
 | Drag Divider `⋮` / Scrollbar | Mouse | Mengubah rasio lebar kolom kiri–kanan atau menggeser thumb scrollbar internal 1-kolom |
 
 Konfirmasi keluar mencakup sesi PTY foreground/background dan seluruh task Compose yang masih antre atau berjalan. `Enter` awal, `Esc`, `c`, `n`, atau klik `Cancel` mempertahankan pekerjaan serta konteks sebelumnya. Pilih `Quit` lewat keyboard atau mouse untuk menutup sesi dan menghentikan worker; proses Compose dapat tertinggal dalam kondisi parsial. Di bawah `36×8`, konfirmasi diblokir sampai terminal diperbesar, tetapi `Esc` tetap membatalkan. Task yang selesai/gagal/dibatalkan tidak memicu guard.
+
+### Inventori global Networks & Volumes
+
+Tekan `5`, lalu `]` untuk Networks atau `[` untuk Volumes dari tab Context. Inventori global tetap tersedia tanpa container terpilih. Gunakan panah, PageUp/PageDown, Home/End, wheel, atau scrollbar untuk menavigasi; Enter atau klik baris membuka detail driver/scope, IPAM network, mountpoint volume, dan referensi container. `z` memperbesar kartu.
+
+Referensi mencakup container running maupun stopped; jumlah nol bukan jaminan aman untuk menghapus data. Fitur ini hanya membaca API dan tidak menyediakan hapus network/volume individual. F5 memperbarui data; kegagalan endpoint mempertahankan cache dengan status error, warning partial dibedakan dari daftar kosong, dan koneksi terputus menandai data offline. Modal detail tetap terikat ID network/nama volume saat daftar berubah; resource yang hilang tidak diganti dengan baris lain. Detail memerlukan minimal `40×10`; Esc tetap menutup pada layar lebih kecil.
 
 ## Konfigurasi
 
@@ -130,7 +139,7 @@ docker pull debian:bookworm-slim
 cargo test --locked --test docker_live -- --ignored --test-threads=1
 ```
 
-Socket default adalah `unix:///var/run/docker.sock`; gunakan `DOCKENK_TEST_DOCKER_HOST=unix:///path/absolut/docker.sock` untuk socket Unix lain. Tes tidak menjalankan `sudo` atau mengubah izin socket. Container sementara dibatasi tanpa jaringan, root filesystem read-only, dan tanpa Linux capabilities; cleanup hanya menghapus ID milik tes. Image fixture tetap berada di cache Docker, dan tidak ada operasi prune.
+Socket default adalah `unix:///var/run/docker.sock`; gunakan `DOCKENK_TEST_DOCKER_HOST=unix:///path/absolut/docker.sock` untuk socket Unix lain. Tes tidak menjalankan `sudo` atau mengubah izin socket. Container sementara memakai jaringan none atau network internal milik fixture, root filesystem read-only, dan tanpa Linux capabilities. Tes inventori membuat network/volume berlabel unik untuk membuktikan referensi container non-running, refresh, serta resource yang dihapus di luar aplikasi; cleanup hanya menghapus ID/nama milik tes. Image fixture tetap berada di cache Docker, dan tidak ada operasi prune.
 
 [Pengujian lifecycle terminal](scripts/test-terminal.py) tidak memerlukan izin Docker: startup non-TTY, resize, keluar melalui `q` maupun `Ctrl+Q`, serta sinyal `SIGINT`/`SIGTERM`/`SIGHUP` harus memulihkan `termios`, alternate screen, mouse capture, bracketed paste, dan kursor.
 
@@ -138,9 +147,12 @@ Socket default adalah `unix:///var/run/docker.sock`; gunakan `DOCKENK_TEST_DOCKE
 cargo build --locked --bin donk
 python3 scripts/test-terminal.py --binary target/debug/donk
 python3 scripts/test-exit-confirm.py --binary target/debug/donk
+python3 scripts/test-resource-inventory.py --binary target/debug/donk
 ```
 
 [Smoke konfirmasi keluar](scripts/test-exit-confirm.py) menjalankan binary pada PTY nyata dengan API Docker dan CLI Compose fixture lokal: heartbeat proses harus terus maju setelah Cancel, konfirmasi diblokir di layar kecil, dan hanya Quit eksplisit yang menghentikan child serta memulihkan terminal. Tidak memerlukan akses socket Docker; pengujian Docker/exec yang benar-benar memakai daemon tetap dijalankan terpisah di CI.
+
+[Smoke inventori global](scripts/test-resource-inventory.py) mengamati layar binary dalam PTY nyata dengan API fixture lokal: resource tanpa container, detail IPAM/path panjang, identitas saat rename/remove, konteks Help, error endpoint, partial warning, daftar kosong, dan guard resize. Seluruh request fixture harus GET; tidak memerlukan daemon. Integrasi resource dengan daemon nyata dijalankan terpisah di CI.
 
 
 Tes endpoint TLS memakai CA/client/server sementara serta API fixture lokal, tanpa memerlukan daemon Docker. Dua tes CLI tambahan membutuhkan binary `docker` dan plugin Compose, tetapi tidak mengakses socket Docker pengguna:
@@ -151,13 +163,13 @@ cargo test --locked --lib docker::endpoint::tests -- --include-ignored
 
 ## Batasan Desain
 
-- **Status Spesifikasi Awal:** Repository ini saat ini berisi arsitektur, kontrak desain, dan spesifikasi keamanan untuk `dockenk` (`donk`). Jangan menganggap mockup atau flag di atas sebagai binary produksi sebelum tahapan di [ROADMAP.md](docs/ROADMAP.md) diverifikasi.
+- **Runtime Pengembangan:** Binary sudah tersedia; mockup dan spesifikasi tetap target produk sampai bukti penerimaan di [ROADMAP.md](docs/ROADMAP.md) lengkap. Inventori Networks/Volumes saat ini read-only, bukan pengelolaan resource penuh.
 - **Target Platform & Daemon:** Dirancang pertama kali untuk GNU/Linux x86_64 dengan akses ke Docker Engine API (socket Unix lokal, rootless socket, atau remote host) serta CLI `docker compose` v2 untuk orkestrasi project multi-container.
 - **Bukan Orchestrator Kubernetes:** Dockenk berfokus penuh pada Docker Engine tunggal dan Docker Compose lokal/remote; manajemen cluster Kubernetes, Swarm multi-node, atau builder Dockerfile visual berada di luar cakupan (lihat [PRODUCT.md](docs/PRODUCT.md)).
 - **Isolasi Terminal & Input Tidak Tepercaya:** Semua output log container, metadata inspect, dan variabel environment disanitasi dari karakter kontrol/escape sequence berbahaya sebelum dirender ke layar utama. Hanya sesi **Floating PTY Bash Terminal** yang memproses escape sequence ANSI melalui layar virtual `vt100` terisolasi di dalam batas viewport modalnya.
 - **Pemulihan Koneksi (Tersedia di Kode):** Jika daemon belum tersedia atau stream event terputus, Dockenk mencoba menyambung kembali setiap 2 detik tanpa menghalangi navigasi/keluar. Setelah tersambung, inventaris diperbarui dan stats/logs container terpilih dibuka ulang. Aksi mutasi dan sesi shell **tidak** dijalankan ulang otomatis.
 - **Output Compose Berbatas (Tersedia di Kode):** Stdout dan stderr Compose dibaca secara incremental dengan batas payload 16 KiB per baris. Baris lebih panjang ditandai `[… truncated]`, sisanya dibuang sampai batas baris/EOF, dan baris berikutnya tetap dapat ditampilkan di `Tasks & Pulling`.
-- **Guard Aksi Destruktif:** Penghapusan container/image/volume, `compose down -v`, `kill`, dan `system prune` selalu melewati dialog konfirmasi dengan fokus awal pada tombol `Cancel` serta pemeriksaan ukuran viewport minimum.
+- **Guard Aksi Destruktif:** Penghapusan container/image, `compose down -v`, `kill`, dan `system prune` melewati dialog konfirmasi berfokus awal `Cancel` serta guard viewport minimum. Hapus network/volume individual belum tersedia.
 
 ## Dokumentasi
 

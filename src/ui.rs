@@ -42,6 +42,7 @@ use crate::theme::{
     self, ChromeIcon, ColorMode, IconMode, ImageCategory, SyntaxToken, Theme, ThemeKind,
 };
 
+mod resources;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const ASCII_BORDER: border::Set = border::Set {
@@ -1986,9 +1987,13 @@ fn draw_networks_mounts_card(frame: &mut Frame, area: Rect, app: &App) {
     let focused = app.focused_pane == PaneId::NetworksMounts;
     let zoomed = app.zoomed_pane == Some(PaneId::NetworksMounts);
 
-    let title = match selected_container(app) {
-        Some(c) => format!("Networks & Mounts ({})", sanitize_ui_cow(&c.name)),
-        None => "Networks & Mounts".to_string(),
+    let title = if app.resources.tab == crate::resources::ResourceTab::Context {
+        match selected_container(app) {
+            Some(c) => format!("Networks & Mounts ({})", sanitize_ui_cow(&c.name)),
+            None => "Networks & Mounts".to_string(),
+        }
+    } else {
+        "Networks & Mounts".to_string()
     };
 
     render_card_frame(
@@ -2007,7 +2012,12 @@ fn draw_networks_mounts_card(frame: &mut Frame, area: Rect, app: &App) {
     if inside.is_empty() {
         return;
     }
-    let (rows_rect, rail_opt) = scroll_rows(inside);
+    resources::draw_tabs(frame, area, app);
+    if app.resources.tab != crate::resources::ResourceTab::Context {
+        resources::draw_list(frame, area, app);
+        return;
+    }
+    let (rows_rect, rail_opt) = crate::chrome::resource_rows_rect(area, true);
     let buf = frame.buffer_mut();
     let base = Style::default().bg(theme.canvas).fg(theme.fg);
     fill_rect(buf, rows_rect, base);
@@ -2605,6 +2615,12 @@ fn draw_helper_bar(frame: &mut Frame, area: Rect, app: &App) {
             ("[Esc]", "Close"),
         ],
         Modal::Help => &[("[Up/Down/PgUp/PgDn]", "Scroll"), ("[Esc/F1]", "Back")],
+        Modal::ResourceDetail { .. } => &[
+            ("[Up/Down/PgUp/PgDn]", "Scroll"),
+            ("[Left/Right]", "Long values"),
+            ("[F5]", "Refresh"),
+            ("[Esc]", "Close"),
+        ],
         Modal::None => match app.focused_pane {
             PaneId::LogsInspector => &[
                 ("[F1]", "All"),
@@ -2626,6 +2642,14 @@ fn draw_helper_bar(frame: &mut Frame, area: Rect, app: &App) {
                 ("[P]", "Prune"),
                 ("[z]", "Zoom"),
                 ("[Alt+P]", "Theme"),
+            ],
+            PaneId::NetworksMounts => &[
+                ("[F1]", "All"),
+                ("[Ctrl+Q]", "Quit"),
+                ("[ / ]", "Tab"),
+                ("[Enter]", "Detail"),
+                ("[F5]", "Refresh"),
+                ("[z]", "Zoom"),
             ],
             _ => &[
                 ("[F1]", "All"),
@@ -2684,6 +2708,13 @@ fn draw_active_modal(frame: &mut Frame, area: Rect, app: &App) {
         } => draw_compose_menu_modal(frame, area, project, *selected, app),
         Modal::Appearance(draft) => draw_appearance_modal(frame, area, draft, app),
         Modal::Help => draw_help_modal(frame, area, app),
+        Modal::ResourceDetail {
+            target,
+            scroll,
+            horizontal,
+        } => {
+            resources::draw_detail(frame, area, target, *scroll, *horizontal, app);
+        }
     }
 }
 

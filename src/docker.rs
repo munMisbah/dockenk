@@ -24,6 +24,7 @@ use crate::logs::{MAX_SINGLE_LINE_BYTES, TRUNCATED_SUFFIX, sanitize_untrusted_te
 use crate::stats::{ContainerStatsSnapshot, format_bytes, from_bollard_stats};
 
 mod endpoint;
+mod inventory;
 use endpoint::{configure_docker_command, connect_docker_endpoint, display_docker_host};
 
 const DEFAULT_DOCKER_SOCKET: &str = "unix:///var/run/docker.sock";
@@ -201,6 +202,7 @@ pub enum BackendEvent {
         images: Vec<ImageSummary>,
         reclaimable_bytes: u64,
     },
+    ResourceInventoryUpdated(crate::resources::ResourceSnapshot),
     ContainerStateChanged {
         container_id: String,
     },
@@ -812,9 +814,7 @@ async fn watch_docker_connection(
             _ = tokio::time::sleep_until(refresh_at), if refresh_pending => {
                 // Requests already queued are covered by this snapshot, not replayed individually.
                 while refresh_rx.try_recv().is_ok() {}
-                tokio::time::timeout(DOCKER_SNAPSHOT_TIMEOUT, refresh_snapshot(&client, evt_tx))
-                    .await
-                    .map_err(|_| "Docker inventory refresh timed out".to_string())??;
+                refresh_snapshot(&client, evt_tx).await?;
                 refresh_pending = false;
                 refresh_at = tokio::time::Instant::now() + INVENTORY_REFRESH_INTERVAL;
             }
@@ -823,15 +823,29 @@ async fn watch_docker_connection(
 }
 
 fn telemetry_target_from_event(event: &EventMessage) -> Option<&str> {
-    if event.typ != Some(EventMessageTypeEnum::CONTAINER)
-        || !matches!(
-            event.action.as_deref(),
-            Some("start" | "stop" | "die" | "kill" | "pause" | "unpause" | "restart" | "destroy")
-        )
-    {
-        return None;
+    let actor = event.actor.as_ref()?;
+    match event.typ {
+        Some(EventMessageTypeEnum::CONTAINER)
+            if matches!(
+                event.action.as_deref(),
+                Some(
+                    "start" | "stop" | "die" | "kill" | "pause" | "unpause" | "restart" | "destroy"
+                )
+            ) =>
+        {
+            actor.id.as_deref()
+        }
+        Some(EventMessageTypeEnum::NETWORK)
+            if matches!(event.action.as_deref(), Some("connect" | "disconnect")) =>
+        {
+            actor
+                .attributes
+                .as_ref()?
+                .get("container")
+                .map(String::as_str)
+        }
+        _ => None,
     }
-    event.actor.as_ref()?.id.as_deref()
 }
 
 fn is_inventory_event(ev: &EventMessage) -> bool {
@@ -853,6 +867,11 @@ fn is_inventory_event(ev: &EventMessage) -> bool {
                 | "tag"
                 | "untag"
                 | "prune"
+                | "connect"
+                | "disconnect"
+                | "mount"
+                | "unmount"
+                | "update"
                 | "health_status"
         )
     )
@@ -862,6 +881,28 @@ async fn refresh_snapshot(
     client: &Docker,
     evt_tx: &mpsc::Sender<BackendEvent>,
 ) -> Result<(), String> {
+    let (usage, mut resources) = tokio::try_join!(
+        async {
+            tokio::time::timeout(
+                DOCKER_SNAPSHOT_TIMEOUT,
+                refresh_core_snapshot(client, evt_tx),
+            )
+            .await
+            .map_err(|_| "Docker inventory refresh timed out".to_string())?
+        },
+        async { Ok::<_, String>(inventory::fetch(client).await) },
+    )?;
+    usage.apply(&mut resources);
+    let _ = evt_tx
+        .send(BackendEvent::ResourceInventoryUpdated(resources))
+        .await;
+    Ok(())
+}
+
+async fn refresh_core_snapshot(
+    client: &Docker,
+    evt_tx: &mpsc::Sender<BackendEvent>,
+) -> Result<inventory::ResourceUsage, String> {
     let raw_containers = client
         .list_containers(Some(ListContainersOptions::<String> {
             all: true,
@@ -869,6 +910,7 @@ async fn refresh_snapshot(
         }))
         .await
         .map_err(|e| format!("Failed to list containers: {e}"))?;
+    let usage = inventory::ResourceUsage::collect(&raw_containers);
 
     let mut used_images: HashSet<String> = HashSet::new();
     let mut containers = Vec::with_capacity(raw_containers.len());
@@ -989,7 +1031,7 @@ async fn refresh_snapshot(
         })
         .await;
 
-    Ok(())
+    Ok(usage)
 }
 
 fn format_ports_summary(ports: &[bollard::models::Port]) -> String {
@@ -2252,8 +2294,10 @@ mod tests {
                 "Status": "Up 1 second"
             }])
             .to_string()
-        } else if route.ends_with("/images/json") {
+        } else if route.ends_with("/images/json") || route.ends_with("/networks") {
             "[]".to_string()
+        } else if route.ends_with("/volumes") {
+            "{\"Volumes\":[],\"Warnings\":[]}".to_string()
         } else if route.ends_with("/system/df") {
             "{}".to_string()
         } else {

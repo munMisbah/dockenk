@@ -27,6 +27,9 @@ use dockenk::{
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use tokio::sync::mpsc;
 
+#[path = "docker_live/resources.rs"]
+mod resource_tests;
+
 const LABEL: &str = "io.dockenk.test-run";
 const SH_IMAGE: &str = "alpine:3.23";
 const BASH_IMAGE: &str = "debian:bookworm-slim";
@@ -55,6 +58,8 @@ struct Fixtures {
     endpoint: String,
     run_id: String,
     ids: Vec<String>,
+    networks: Vec<String>,
+    volumes: Vec<String>,
 }
 
 impl Fixtures {
@@ -83,10 +88,17 @@ impl Fixtures {
             endpoint,
             run_id,
             ids: Vec::new(),
+            networks: Vec::new(),
+            volumes: Vec::new(),
         })
     }
 
-    async fn container(&mut self, image: &str, start: bool) -> TestResult<String> {
+    async fn container(
+        &mut self,
+        image: &str,
+        start: bool,
+        resources: Option<(&str, &str)>,
+    ) -> TestResult<String> {
         self.docker.inspect_image(image).await.map_err(|error| {
             format!("Pull fixture image {image} before running these tests: {error}")
         })?;
@@ -116,7 +128,14 @@ impl Fixtures {
                     ]),
                     labels: Some(HashMap::from([(LABEL.to_string(), self.run_id.clone())])),
                     host_config: Some(HostConfig {
-                        network_mode: Some("none".to_string()),
+                        network_mode: Some(
+                            resources
+                                .map(|(network, _)| network)
+                                .unwrap_or("none")
+                                .to_string(),
+                        ),
+                        binds: resources
+                            .map(|(_, volume)| vec![format!("{volume}:/fixture-volume:ro")]),
                         readonly_rootfs: Some(true),
                         cap_drop: Some(vec!["ALL".to_string()]),
                         security_opt: Some(vec!["no-new-privileges:true".to_string()]),
@@ -151,17 +170,27 @@ impl Fixtures {
                 .await?;
             self.ids.pop();
         }
+        while let Some(name) = self.volumes.last() {
+            self.docker.remove_volume(name, None).await?;
+            self.volumes.pop();
+        }
+        while let Some(id) = self.networks.last() {
+            self.docker.remove_network(id).await?;
+            self.networks.pop();
+        }
         Ok(())
     }
 }
 
 impl Drop for Fixtures {
     fn drop(&mut self) {
-        if self.ids.is_empty() {
+        if self.ids.is_empty() && self.networks.is_empty() && self.volumes.is_empty() {
             return;
         }
         let endpoint = self.endpoint.clone();
         let ids = std::mem::take(&mut self.ids);
+        let networks = std::mem::take(&mut self.networks);
+        let volumes = std::mem::take(&mut self.volumes);
         // Cleanup must also finish during a test panic; do not depend on its dying Tokio runtime.
         let cleanup = std::thread::spawn(move || -> TestResult {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -182,6 +211,14 @@ impl Drop for Fixtures {
                         ),
                     )
                     .await??;
+                }
+                for name in volumes {
+                    tokio::time::timeout(Duration::from_secs(5), docker.remove_volume(&name, None))
+                        .await??;
+                }
+                for id in networks {
+                    tokio::time::timeout(Duration::from_secs(5), docker.remove_network(&id))
+                        .await??;
                 }
                 Ok(())
             })
@@ -350,7 +387,7 @@ impl Drop for Harness {
 #[ignore = "requires a real Unix Docker socket and pulled fixture images; Linux CI runs this explicitly"]
 async fn selected_container_lifecycle_streams_and_inspector_match_daemon() -> TestResult {
     let mut fixtures = Fixtures::connect().await?;
-    let id = fixtures.container(SH_IMAGE, false).await?;
+    let id = fixtures.container(SH_IMAGE, false, None).await?;
     let mut harness = Harness::new(&fixtures.endpoint);
     harness.select(&id).await?;
     harness.key(KeyCode::Char('s'));
@@ -426,7 +463,7 @@ async fn selected_container_lifecycle_streams_and_inspector_match_daemon() -> Te
 async fn interactive_pty_fallback_resize_hide_resume_exit_and_container_stop() -> TestResult {
     let mut fixtures = Fixtures::connect().await?;
     for (image, shell) in [(SH_IMAGE, "/bin/sh"), (BASH_IMAGE, "/bin/bash")] {
-        let id = fixtures.container(image, true).await?;
+        let id = fixtures.container(image, true, None).await?;
         let mut harness = Harness::new(&fixtures.endpoint);
         harness.select(&id).await?;
         harness.key(KeyCode::Char('b'));

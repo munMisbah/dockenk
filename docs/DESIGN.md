@@ -413,10 +413,16 @@ Seluruh shortcut lengkap di bawah ini dikelompokkan secara identik pada modal **
 | Shortcut | Aksi |
 | --- | --- |
 | `p` | Buka dialog **Pull Image** (input `repository:tag`, misal `postgres:17-alpine`, yang dieksekusi async dengan progress per-layer di Kartu 6) |
-| `d` / `Delete` (di Kartu 4 / 5) | **Remove Image** atau **Remove Volume** terpilih (membuka dialog konfirmasi dengan fokus awal `Cancel`) |
+| `d` / `Delete` (di Kartu 4) | **Remove Image** terpilih (dialog konfirmasi berfokus awal `Cancel`); hapus volume/network individual belum tersedia |
 | `P` (di Kartu 4 `Images` / Global) | **Prune Unused/Dangling Images & Resources** (membuka dialog konfirmasi dengan estimasi ruang reclaimable dan fokus awal `Cancel`) |
-| `Enter` (di Kartu 5 `Networks & Mounts`) | Tampilkan detail lengkap subnet/gateway network atau path lengkap host mount di bar `Status` / tab `Inspect` |
+| `[` / `]` atau `Alt+Left/Right` (Kartu 5) | Ganti tab **Context** ⇄ **Networks** ⇄ **Volumes**; tab global read-only dan tidak bergantung pada container terpilih |
+| `Enter` / klik baris (daftar global Kartu 5) | Buka modal detail berdasarkan ID network/nama volume; `Esc`, `q`, atau klik `[Esc] Close` kembali |
+| `F5` / klik `[F5]` (inventori/detail) | Refresh data; cache tetap terlihat dengan penanda error/offline jika endpoint gagal |
+| `Left` / `Right` (detail resource) | Gulir nilai panjang tanpa mengubah target; posisi dikoreksi bila data/viewport menyusut |
+| `Enter` (tab Context Kartu 5) | Tampilkan detail network/mount container di bar Status |
 | `x` (di Kartu 6 `Tasks & Pulling`) | Batalkan background task (seperti image pull atau compose build) yang sedang berjalan (dengan konfirmasi) |
+
+**Inventori Kartu 5 (tersedia):** Tab memakai baris pertama di dalam frame; tab global memakai baris status/refresh berikutnya dan viewport daftar berscrollbar satu kolom. Panah, PageUp/PageDown, Home/End memilih resource; wheel/track/drag menggulir tanpa mencuri fokus kartu lain. Klik baris membuka detail. Modal detail memerlukan `40×10`; di bawahnya muncul notice dan Esc tetap menutup. `F1` kembali ke detail dengan target/posisi utuh, kecuali offset perlu dikoreksi setelah perubahan data/ukuran. Refresh yang menghapus target menampilkan resource tidak lagi tersedia, bukan berpindah ke item lain.
 
 ### 7.5 Di Dalam Modal Floating PTY Bash Terminal (`[b]`)
 

@@ -97,13 +97,14 @@ Seluruh operasi yang dapat menghentikan layanan atau menghapus data secara perma
 | **Kill Container** | `[K]` pada `Explorer` | Mengirim `SIGKILL` tanpa graceful shutdown | Dialog konfirmasi eksplisit dengan fokus awal pada **`[ Cancel ]`**. |
 | **Compose Down** | Menu `[c]` -> `Down` pada `Explorer` | Menghentikan dan menghapus seluruh container & network stack | Dialog merinci nama project Compose; opsi penghapusan volume (`-v`) **tidak pernah aktif secara default** dan memerlukan toggle eksplisit dengan peringatan merah. |
 | **Remove Image** | `[d]` pada `Images` | Menghapus image lokal dari cache host | Dialog menampilkan repository, tag, ID, dan ukuran; fokus awal pada **`[ Cancel ]`**. |
-| **Remove Volume** | `[d]` pada `Networks & Mounts` | **Kehilangan data persisten permanen** | Dialog menampilkan peringatan bahaya tingkat tinggi (`CAUTION`) beserta nama volume; fokus awal wajib pada **`[ Cancel ]`**. |
+| **Remove Volume (target; belum tersedia)** | `[d]` pada `Networks & Mounts` | **Kehilangan data persisten permanen** | Inventori sekarang read-only. Aksi penghapusan mendatang wajib menampilkan peringatan `CAUTION`, nama volume, dan fokus awal **`[ Cancel ]`**. |
 | **System / Image / Volume Prune** | `[P]` | Menghapus banyak resource tidak terpakai sekaligus | Dialog merinci kategori yang akan dibersihkan dan estimasi ruang disk; fokus awal wajib pada **`[ Cancel ]`**. |
 | **Keluar saat PTY/Compose aktif** | `q` / `Ctrl+Q` di dashboard | Menutup sesi interaktif dan menghentikan child Compose yang mungkin masih memproses stack | Fokus awal **`[ Cancel ]`**; task antre juga dihitung; tidak ada command penghentian sebelum Quit eksplisit. |
 
 - **Guard Ukuran Layar Minimum pada Dialog:** Mengikuti standar keamanan Notefart, apabila ukuran terminal menyusut di bawah `36x8` saat dialog konfirmasi terbuka sehingga teks peringatan atau tombol `Confirm`/`Cancel` terpotong, controller **menolak** penekanan tombol `Enter` maupun klik konfirmasi; pengguna hanya dapat menekan `Esc` untuk membatalkan atau memperbesar terminal terlebih dahulu.
 - **Target Berbasis Identitas Stabil (`TargetId`):** Dialog menyimpan ID unik objek (`ContainerId`, `ImageId`, `VolumeName`, `ComposeProjectName`) pada saat dialog dipicu. Perubahan daftar di latar belakang tidak dapat menggeser target penghapusan ke objek lain.
 - **Konfirmasi Keluar:** Cancel mempertahankan pekerjaan dan konteks modal/Help. Guard minimum `36×8` berlaku pada keyboard maupun mouse; hit target lama tidak dapat diaktifkan setelah resize sebelum redraw. Shutdown karena sinyal OS tetap memakai jalur cleanup darurat terpusat.
+- **Inventori read-only:** Pembacaan global network/volume memakai GET tanpa aksi create/delete dari daftar/detail. Metadata tetap dianggap tidak tepercaya dan disanitasi saat dirender. Cache yang gagal diperbarui ditandai; referensi dari seluruh container (termasuk stopped) tidak boleh ditafsirkan sebagai otorisasi penghapusan. Aksi mutasi di kartu lain tetap memiliki kontrak terpisah.
 
 ### Pencegahan Argument & Shell Injection pada Subprocess Compose
 

@@ -36,6 +36,7 @@ Nama modul di bawah ini menetapkan batas tanggung jawab arsitektural di dalam cr
 | `theme.rs` | Palet semantik Notefart precomputed (`Notefart Dark`, `Notefart Light`, `Terminal`) dengan canvas `Color::Reset`, degradasi warna (`Truecolor`, `Ansi256`, `Ansi16`, `None`), profil ikon (`IconMode::Nerd` default, `Unicode`, `Ascii`), dan fungsi klasifikasi otomatis image `classify_image`. |
 | `ui.rs` | Pure renderer Ratatui: menggambar Header, 6 kartu Bento (`Explorer`, `Live Stats`, `Live Logs & Inspector`, `Images`, `Networks & Mounts`, `Tasks & Pulling`), Floating Bash Terminal modal, dialog konfirmasi destruktif, Appearance (`Alt+P`), Help (`F1`), frame `Status` 3 baris, dan baris `Helper`. |
 | `docker.rs` | Supervisor koneksi `bollard::Docker`, loop pemantau `docker events` real-time, pengambilan snapshot daftar container/image/network/volume, eksekusi lifecycle container (`start`, `stop`, `restart`, `pause`, `kill`, `remove`), pull image per-layer dengan agregasi progress, serta manajer task stream per container terpilih. Submodul `docker/endpoint.rs` memvalidasi URI dan TLS, serta memaksa API dan argv Compose memakai host, port, dan verifikasi TLS yang sama tanpa fallback ke daemon default. |
+| `resources.rs` | Model snapshot read-only network/volume, pilihan daftar beridentitas stabil, serta field detail yang dipinjam tanpa menyalin seluruh snapshot. `docker/inventory.rs`, `app/resource_controls.rs`, dan `ui/resources.rs` memisahkan pembacaan API, kontrol input, dan renderingnya. |
 | `compose.rs` | Pengelompokan container berdasarkan label `com.docker.compose.project` dan `com.docker.compose.service` menjadi hierarki pohon di `Explorer`, serta async runner untuk aksi stack (`docker compose up -d`, `down`, `restart`, `pull`, `build`) dengan streaming `stdout`/`stderr` terstruktur ke kartu `Tasks & Pulling`. |
 | `logs.rs` | Struktur bounded ring buffer (`VecDeque`) untuk log container aktif (maksimum 10.000 baris atau 8 MiB payload), sanitasi karakter kontrol dan urutan escape berbahaya, pendeteksi/formatter JSON log opsional, serta indeks pencarian dan filter sub-string (`Ctrl+F`). |
 | `stats.rs` | Kalkulator metrik real-time dari payload stream `bollard` (`CPU %` berbasis delta `cpu_Usage` dan `system_cpu_usage` antar-sampel, pemakaian `Memory` dan persentase limit, laju `Net I/O` RX/TX, `Block I/O` Read/Write, jumlah `PIDs`), beserta ring buffer riwayat pendek (60 titik) untuk gauge dan sparkline. |
@@ -158,6 +159,16 @@ sequenceDiagram
 
 - `App` mencatat task Compose sejak command berhasil diantrekan, memakai ID yang sama sampai hasil terminal dari worker. Jenis task eksplisit membedakan Compose dari image pull; progress terlambat tidak menghidupkan kembali task yang sudah selesai.
 - Permintaan keluar dengan PTY hidup atau Compose antre/berjalan hanya membuka modal konfirmasi. Cancel memulihkan konteks modal/Help tanpa mengirim command; persetujuan eksplisit baru menutup PTY dan mengirim `Shutdown`. Event PTY yang datang terlambat tidak mengambil alih modal konfirmasi atau menghidupkan sesi yang telah berakhir.
+
+### Inventori Global Networks & Volumes — Kontrak Implementasi
+
+- Kartu 5 menyediakan tab `Context`, `Networks`, dan `Volumes`. Context tetap mengikuti container terpilih; dua tab global tidak bergantung pada seleksi container dan hanya membaca API.
+- Snapshot network/volume diambil paralel dengan inventori inti, dengan timeout per endpoint. Kegagalan salah satu endpoint tidak memutus koneksi daemon atau menghapus daftar terakhir yang berhasil dibaca; UI membedakan loading, kosong, error, partial warning, dan data cache saat offline.
+- Referensi pemakaian dihitung dari seluruh container, termasuk container stopped, berdasarkan ID network dan nama volume. Angka referensi bukan izin untuk menghapus resource.
+- Pilihan daftar mengikuti identitas stabil (ID network / nama volume). Modal detail mengikat identitas tersebut, bukan indeks; resource yang hilang saat refresh tidak diganti diam-diam dengan baris lain.
+- `[` / `]` atau `Alt+Left/Right` mengganti tab; panah, PageUp/PageDown, Home/End menavigasi daftar; Enter membuka detail; F5 memperbarui inventori. Klik tab/baris, tombol refresh/close, wheel, klik track, dan drag scrollbar memakai geometri yang sama dengan renderer. Resize dan pergantian data membatalkan hit target lama.
+- Detail menampilkan driver/scope, konfigurasi IPAM dan flag network, mountpoint/waktu pembuatan volume, serta container yang mereferensikannya. Nilai panjang dapat digulir horizontal. Semua teks eksternal disanitasi ketika dirender; inventori tidak menulis metadata ke disk.
+- Penghapusan network/volume individual belum tersedia. Aksi mutasi aplikasi yang sudah ada di kartu lain tetap terpisah dari fitur inventori read-only ini.
 
 
 ## 6. Model State Produksi dan Invariant

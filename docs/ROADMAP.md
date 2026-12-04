@@ -1,6 +1,6 @@
 # Roadmap Implementasi Dockenk (`dockenk` / `donk`)
 
-Status: **Tahap Spesifikasi & Desain Arsitektur**. Urutan di bawah adalah peta jalan implementasi bertahap yang disepakati untuk membangun binary produksi **`donk`** (crate `dockenk`), bukan janji tanggal rilis kalender dan bukan klaim bahwa kode runtime produksi telah selesai pada saat dokumen ini ditulis.
+Status: **Runtime Pengembangan; penerimaan produksi belum lengkap**. Tahapan di bawah tetap merupakan target dan bukti penerimaan yang harus dipenuhi, bukan janji tanggal rilis atau klaim seluruh fitur sudah selesai.
 
 Setiap tahap dirancang secara inkremental dengan pembagian tanggung jawab yang bersih sesuai [ARCHITECTURE.md](ARCHITECTURE.md), standar visual [DESIGN.md](DESIGN.md), serta batas keamanan [SECURITY.md](SECURITY.md). Suatu tahap hanya dinyatakan **Lulus** apabila seluruh kriteria bukti kelulusan (*evidence-based acceptance*) pada tahap tersebut telah diverifikasi melalui unit test dan pengujian PTY terisolasi.
 
@@ -14,15 +14,16 @@ Setiap tahap dirancang secara inkremental dengan pembagian tanggung jawab yang b
 | **Tahap 1** | Bento 6-Panel Layout & Explorer | Rendering 6 kartu Bento, mode Zoom (`z`), mouse hit-testing/drag divider `⋮`, Compose & Container tree, aksi lifecycle container + guard konfirmasi | Direncanakan |
 | **Tahap 2** | Live Stats & Smart Log Viewer / Inspector | Stream stats CPU/MEM/NET/BLK/PIDs, streaming log ring buffer, filter `Ctrl+F`, JSON log formatter (`j`), tab `Env` & `Inspect/Mounts` | Direncanakan |
 | **Tahap 3** | Floating PTY Bash Terminal (`[b]`) | Integrasi `bollard::exec` (PTY attach + resize) dengan layar virtual `vt100`, routing input penuh, fallback `bash`->`sh`, hide/resume (`Ctrl+G`) | Direncanakan |
-| **Tahap 4** | Image Pulling Multi-Layer, Networks, Volumes & Compose Runner | Pull image (`[p]`) dengan progress bar per-layer di `Tasks & Pulling`, inspeksi/manajemen network & volume, runner `docker compose` (`[c]`), system prune | Direncanakan |
+| **Tahap 4** | Image Pulling Multi-Layer, Networks, Volumes & Compose Runner | Pull image (`[p]`), inspeksi/manajemen resource, Compose (`[c]`), system prune | Parsial: pull/Compose dan inventori global read-only tersedia; hapus network/volume individual belum tersedia |
 | **Tahap 5** | Polish, Appearance Persisten (`Alt+P`), Hardening & Distribusi | Konfigurasi `config.toml`, switcher runtime `Alt+P`, matriks pengujian PTY/Linux lengkap, audit sanitasi/keamanan, dan paket rilis `donk` | Direncanakan |
 
 ### Cakupan Pengujian Otomatis yang Tersedia
 
 - Tes unit tetap dijalankan oleh Linux CI melalui `cargo test --locked --all-targets`.
-- `tests/docker_live.rs` menggunakan daemon Docker nyata dan dijalankan terpisah dengan `--ignored --test-threads=1`: lifecycle container terpilih, stats/logs/inspect, sanitasi, fallback Bash ke sh, resize exec, hide/resume dengan state shell tetap utuh, shell exit, dan penghentian container dengan PTY background.
+- `tests/docker_live.rs` menggunakan daemon Docker nyata dengan `--ignored --test-threads=1`: lifecycle, stats/logs/inspect, sanitasi, Bash/sh, resize/hide/resume/exit PTY, serta inventori network/volume dengan referensi container non-running dan resource yang dihapus di luar aplikasi.
 - `scripts/test-terminal.py` menjalankan binary di PTY Linux nyata untuk penolakan non-TTY dan pemulihan terminal setelah resize, `Ctrl+Q`, `SIGINT`, `SIGTERM`, dan `SIGHUP`.
-- Fixture Docker memakai nama/label unik serta container tanpa jaringan dan tanpa capabilities, dengan root filesystem read-only. Cleanup normal berbasis ID; langkah CI `always()` membersihkan sisa fixture berlabel milik run tersebut jika pengujian gagal.
+- `scripts/test-resource-inventory.py` menjalankan binary di PTY nyata dengan API fixture lokal: daftar/detail global tanpa container, IPAM/path panjang, stabilitas target refresh, Help, error/partial/kosong, serta layar kecil. Tes ini berbeda dari pengujian daemon nyata.
+- Fixture Docker memakai nama/label unik, container tanpa capabilities dan root filesystem read-only, serta jaringan none atau network internal milik fixture. Cleanup berbasis ID/nama hanya menghapus container, network, dan volume milik tes; CI `always()` membersihkan sisa fixture berlabel run tersebut.
 
 Keberadaan pengujian ini bukan klaim seluruh milestone sudah lulus; kriteria penerimaan produk dan matriks verifikasi lain di bawah tetap berlaku.
 

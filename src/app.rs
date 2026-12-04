@@ -33,6 +33,10 @@ use crate::{
     theme::{Options, Theme},
 };
 
+use crate::resources::{ResourceInventory, ResourceTab, ResourceTarget};
+
+mod resource_controls;
+
 const STATS_HISTORY_LIMIT: usize = 60;
 const MAX_PTY_SESSIONS: usize = 4;
 const DEFAULT_TERMINAL_AREA: Rect = Rect::new(0, 0, 120, 36);
@@ -154,6 +158,11 @@ pub enum Modal {
     },
     Appearance(AppearanceDraft),
     Help,
+    ResourceDetail {
+        target: ResourceTarget,
+        scroll: usize,
+        horizontal: usize,
+    },
 }
 
 struct QuitReturn {
@@ -204,6 +213,7 @@ pub struct App {
 
     // Card 5: Networks & Mounts
     pub networks_scroll: usize,
+    pub resources: ResourceInventory,
 
     // Card 6: Tasks & Pulling
     pub tasks: Vec<BackgroundTask>,
@@ -243,6 +253,7 @@ pub struct App {
     terminal_size: Rect,
     dragging_horizontal_divider: bool,
     quit_return: Option<QuitReturn>,
+    resource_scroll_drag: Option<u16>,
 }
 
 impl App {
@@ -300,6 +311,7 @@ impl App {
             image_scroll: 0,
 
             networks_scroll: 0,
+            resources: ResourceInventory::default(),
 
             tasks: Vec::new(),
             task_selected: 0,
@@ -332,6 +344,7 @@ impl App {
             cmd_tx,
             terminal_size: DEFAULT_TERMINAL_AREA,
             dragging_horizontal_divider: false,
+            resource_scroll_drag: None,
         }
     }
 
@@ -694,6 +707,7 @@ impl App {
                     self.select_container(self.selected_container_id.clone());
                 }
                 self.daemon_connected = false;
+                self.resources.refreshing = false;
                 self.status_message = sanitize_untrusted_text(&message);
                 self.status_is_error = true;
             }
@@ -727,6 +741,14 @@ impl App {
 
                 self.rebuild_explorer_items();
                 self.reconcile_selected_container_after_snapshot();
+                self.geometry_valid = false;
+            }
+            BackendEvent::ResourceInventoryUpdated(snapshot) => {
+                self.resources.update(snapshot);
+                let height = self.resource_viewport_rows();
+                self.resources.ensure_visible(height);
+                self.reconcile_resource_detail();
+                self.resource_scroll_drag = None;
                 self.geometry_valid = false;
             }
             BackendEvent::ContainerInspectLoaded { generation, detail } => {
@@ -879,6 +901,10 @@ impl App {
                 self.handle_compose_menu_key(key);
                 return;
             }
+            Modal::ResourceDetail { .. } => {
+                self.handle_resource_detail_key(key);
+                return;
+            }
             Modal::None => {}
         }
 
@@ -920,9 +946,7 @@ impl App {
             return;
         }
         if key.code == KeyCode::F(5) {
-            self.send_cmd(BackendCommand::RefreshAll);
-            self.status_message = "Refreshing Docker snapshot...".to_string();
-            self.status_is_error = false;
+            self.request_refresh();
             return;
         }
 
@@ -1159,6 +1183,10 @@ impl App {
                 }
                 return;
             }
+            Modal::ResourceDetail { .. } => {
+                self.handle_resource_detail_mouse(mouse);
+                return;
+            }
             Modal::None => {}
             _ => return,
         }
@@ -1167,6 +1195,7 @@ impl App {
         if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
             self.dragging_divider = false;
             self.dragging_horizontal_divider = false;
+            self.resource_scroll_drag = None;
             return;
         }
 
@@ -1203,6 +1232,9 @@ impl App {
         let Some(geom) = self.geometry else {
             return;
         };
+        if self.handle_resource_scrollbar_mouse(mouse, geom) {
+            return;
+        }
 
         // Scroll wheel scrolls the pane UNDER the cursor without stealing keyboard focus!
         match mouse.kind {
@@ -1330,7 +1362,8 @@ impl App {
                     self.task_selected = idx;
                 }
             }
-            PaneId::LiveStats | PaneId::NetworksMounts => {}
+            PaneId::NetworksMounts => self.handle_resource_card_click(mouse, pane_rect),
+            PaneId::LiveStats => {}
         }
     }
 
@@ -1339,6 +1372,8 @@ impl App {
     pub fn handle_resize(&mut self, width: u16, height: u16) {
         self.terminal_size = Rect::new(0, 0, width, height);
         self.geometry_valid = false;
+        self.resource_scroll_drag = None;
+        self.reconcile_resource_detail();
 
         if let Modal::PtyBash { container_id } = &self.modal {
             let cid = container_id.clone();
@@ -1375,6 +1410,7 @@ impl App {
                     .map(|boxed| *boxed)
                     .unwrap_or(Modal::None);
                 self.geometry_valid = false;
+                self.reconcile_resource_detail();
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 self.help_scroll = self.help_scroll.saturating_sub(1);
@@ -2286,40 +2322,6 @@ impl App {
         }
     }
 
-    fn handle_networks_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.networks_scroll = self.networks_scroll.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.networks_scroll = self.networks_scroll.saturating_add(1);
-            }
-            KeyCode::Enter => {
-                if let Some(net) = self.inspect.networks.first() {
-                    self.status_message = format!(
-                        "Network {} ({}) IP={} GW={} MAC={}",
-                        sanitize_untrusted_text(&net.network_name),
-                        sanitize_untrusted_text(&net.driver),
-                        sanitize_untrusted_text(&net.ipv4),
-                        sanitize_untrusted_text(&net.gateway),
-                        sanitize_untrusted_text(&net.mac),
-                    );
-                    self.status_is_error = false;
-                } else if let Some(mnt) = self.inspect.mounts.first() {
-                    self.status_message = format!(
-                        "Mount ({}) {} -> {} [{}]",
-                        sanitize_untrusted_text(&mnt.kind),
-                        sanitize_untrusted_text(&mnt.source),
-                        sanitize_untrusted_text(&mnt.destination),
-                        if mnt.rw { "rw" } else { "ro" },
-                    );
-                    self.status_is_error = false;
-                }
-            }
-            _ => {}
-        }
-    }
-
     fn handle_tasks_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => {
@@ -2734,6 +2736,15 @@ impl App {
         let rows_height = match pane {
             PaneId::TasksPulling if inside.height >= 2 => inside.height - 1,
             PaneId::LogsInspector => inside.height.saturating_sub(1),
+            PaneId::NetworksMounts => {
+                inside
+                    .height
+                    .saturating_sub(if self.resources.tab == ResourceTab::Context {
+                        1
+                    } else {
+                        2
+                    })
+            }
             _ => inside.height,
         };
         usize::from(rows_height).max(1)
@@ -2894,13 +2905,7 @@ impl App {
                 }
             }
             PaneId::NetworksMounts => {
-                let total = self.inspect.networks.len() + self.inspect.mounts.len();
-                let max_off = total.saturating_sub(view_h);
-                if delta < 0 {
-                    self.networks_scroll = self.networks_scroll.min(max_off).saturating_sub(step);
-                } else {
-                    self.networks_scroll = self.networks_scroll.saturating_add(step).min(max_off);
-                }
+                self.scroll_resources(delta);
             }
             PaneId::TasksPulling => {
                 let prev = self.task_scroll;
@@ -2986,6 +2991,7 @@ impl App {
             self.modal = Modal::None;
         }
         self.geometry_valid = false;
+        self.reconcile_resource_detail();
         self.status_message = "Action cancelled".to_string();
         self.status_is_error = false;
     }
@@ -3096,6 +3102,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use tokio::sync::mpsc;
     mod quit;
+    mod resources;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)

@@ -8,6 +8,7 @@ pub mod help;
 pub mod input;
 pub mod logs;
 pub mod pty;
+pub mod resources;
 pub mod scrollbar;
 pub mod stats;
 pub mod terminal;

@@ -73,6 +73,20 @@ jobs:
           if ((${#fixture_ids[@]})); then
             docker container rm --force --volumes -- "${fixture_ids[@]}"
           fi
+          docker volume ls --quiet \
+            --filter "label=io.dockenk.test-run=$DOCKENK_TEST_RUN_ID" \
+            > "$RUNNER_TEMP/dockenk-live-volumes"
+          mapfile -t fixture_volumes < "$RUNNER_TEMP/dockenk-live-volumes"
+          if ((${#fixture_volumes[@]})); then
+            docker volume rm -- "${fixture_volumes[@]}"
+          fi
+          docker network ls --quiet --no-trunc \
+            --filter "label=io.dockenk.test-run=$DOCKENK_TEST_RUN_ID" \
+            > "$RUNNER_TEMP/dockenk-live-networks"
+          mapfile -t fixture_networks < "$RUNNER_TEMP/dockenk-live-networks"
+          if ((${#fixture_networks[@]})); then
+            docker network rm -- "${fixture_networks[@]}"
+          fi
 
       - name: Build release binary
         run: cargo build --locked --release --bin donk
@@ -87,6 +101,9 @@ jobs:
 
       - name: Test exit confirmation with Compose fixture in real PTY
         run: python3 scripts/test-exit-confirm.py --binary target/release/donk
+
+      - name: Test global resource inventory in real PTY
+        run: python3 scripts/test-resource-inventory.py --binary target/release/donk
 
       - name: Package binary and metadata
         id: package

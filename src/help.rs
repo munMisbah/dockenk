@@ -161,16 +161,32 @@ const RESOURCES_TASKS_ITEMS: &[HelpItem] = &[
         description: "Open Pull Image dialog (repository:tag with per-layer progress)",
     },
     HelpItem {
-        key: "d / Delete (Images/Networks)",
-        description: "Remove selected image or volume (confirmation dialog, default Cancel)",
+        key: "d / Delete (Images)",
+        description: "Remove selected image (confirmation dialog, default Cancel)",
     },
     HelpItem {
         key: "P",
         description: "Prune unused/dangling resources (confirmation dialog, default Cancel)",
     },
     HelpItem {
-        key: "Enter (Networks & Mounts)",
-        description: "Show full network subnet/gateway or host mount path details",
+        key: "[ / ] or Alt+Left/Right (Networks & Mounts)",
+        description: "Switch Context / global Networks / global Volumes (read-only inventory)",
+    },
+    HelpItem {
+        key: "Up/Down/PgUp/PgDn/Home/End, Enter (Networks/Volumes)",
+        description: "Select a resource and open stable-target details; click a row for details",
+    },
+    HelpItem {
+        key: "F5 / click [F5]",
+        description: "Refresh Docker inventory, retaining cached resources on endpoint errors",
+    },
+    HelpItem {
+        key: "Esc / click [Esc] Close (resource details)",
+        description: "Close details; Left/Right scroll long values; F1 opens Help without losing position",
+    },
+    HelpItem {
+        key: "Enter (Context)",
+        description: "Show selected container's first network or host mount in Status",
     },
     HelpItem {
         key: "x (Tasks & Pulling)",
@@ -264,10 +280,12 @@ KEY RUNTIME SHORTCUTS:
     z                   Toggle single-card Zoom
     Alt+P               Open Appearance dialog (Theme, Colors, Icons)
     s / x / r / u       Start / Stop / Restart / Pause container or stack
-    K / d               Kill / Remove container, image, or volume (confirmation)
+    K / d               Kill / Remove container or image (confirmation)
     c                   Docker Compose menu (up -d, down, restart, pull, build)
     b                   Open / resume Floating PTY Bash Terminal (Ctrl+G to hide)
     [ / ]               Switch Logs / Env / Inspect/Mounts tabs
+    [ / ] (card 5)      Switch Context / global Networks / global Volumes (read-only)
+    Enter / F5          Resource details / refresh Docker inventory
     / / Ctrl+F          Filter logs or inspector entries
     p / P               Pull image / Prune unused resources
 ";

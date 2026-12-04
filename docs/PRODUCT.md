@@ -2,7 +2,7 @@
 
 Status: spesifikasi produk & arsitektur disepakati. Arah produk utama tercatat di [README.md](README.md) dan [AGENTS.md](../AGENTS.md); rincian berikut adalah kontrak fungsional produk, batasan cakupan, serta kriteria penerimaan sebelum dan selama tahap implementasi runtime.
 
-Kondisi implementasi saat ini: berada pada **Tahap Spesifikasi & Desain Arsitektur** (prototipe UI mockup tervalidasi; kode runtime produksi `donk` sedang dibangun mengikuti urutan di [ROADMAP.md](ROADMAP.md)). Dokumen ini memisahkan keputusan produk yang sudah dikunci dari keputusan yang masih terbuka dan tidak mengklaim fitur mockup sebagai kode produksi yang telah selesai.
+Kondisi implementasi saat ini: binary pengembangan `donk` sudah tersedia, tetapi seluruh milestone produksi di [ROADMAP.md](ROADMAP.md) belum dinyatakan lulus. Dokumen ini tetap memisahkan target produk dari fitur tersedia; inventori global Networks/Volumes saat ini read-only dan penghapusan resource individual belum tersedia.
 
 ---
 
@@ -96,10 +96,10 @@ Menggabungkan pemantauan log dan pemeriksaan konfigurasi mendalam dalam tiga tab
 
 ### 2.5 Kartu `[5]` Networks & Mounts (Topology & Storage Context)
 
-- **Konteks Kontainer & Global:** Menampilkan topologi jaringan dan penyimpanan yang terikat pada container terpilih, atau daftar global network & volume saat berada dalam mode fokus kartu `[5]`.
+- **Konteks Kontainer & Global (tersedia):** Tab `Context` mengikuti container terpilih, sedangkan tab `Networks` dan `Volumes` memuat daftar global yang tetap bisa digunakan tanpa container terpilih. Pilihan/detail memakai ID network atau nama volume yang stabil; data cache diberi penanda jika refresh gagal atau koneksi terputus.
 - **Inspeksi Network:** Nama network (`bridge`, `host`, `overlay`, custom compose network), driver, subnet/gateway, alamat IPv4/IPv6 container, MAC address, DNS aliases, serta pemetaan port host-ke-container (`0.0.0.0:8080 -> 8080/tcp`).
 - **Inspeksi Volume & Bind Mounts:** Daftar named volumes dan host bind mounts, path sumber di host, path tujuan di dalam container, driver storage, serta status akses (`RW` / `RO`).
-- **Manajemen Kebersihan:** Mendukung penghapusan volume/network yatim (*unused*) dengan guard konfirmasi ketat agar volume database tidak terhapus tanpa sengaja.
+- **Manajemen Kebersihan (target, belum tersedia):** Penghapusan volume/network individual akan memakai guard konfirmasi ketat agar data persisten tidak terhapus tanpa sengaja. Angka referensi container pada inventori read-only bukan izin menghapus resource.
 
 ### 2.6 Kartu `[6]` Tasks & Pulling (Background Jobs & Disk Telemetry)
 

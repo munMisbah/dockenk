@@ -259,6 +259,54 @@ pub fn scroll_rows(area: Rect) -> (Rect, Option<Rect>) {
     (rows, Some(rail))
 }
 
+/// Card 5 tabs and viewports shared by rendering and mouse hit-testing.
+pub fn resource_tab_rects(area: Rect) -> [Rect; 3] {
+    let inside = inner(area);
+    let third = inside.width / 3;
+    [
+        Rect::new(inside.x, inside.y, third, inside.height.min(1)),
+        Rect::new(inside.x + third, inside.y, third, inside.height.min(1)),
+        Rect::new(
+            inside.x + third * 2,
+            inside.y,
+            inside.width - third * 2,
+            inside.height.min(1),
+        ),
+    ]
+}
+
+pub fn resource_rows_rect(area: Rect, context: bool) -> (Rect, Option<Rect>) {
+    let inside = inner(area);
+    let header = inside.height.min(if context { 1 } else { 2 });
+    scroll_rows(Rect::new(
+        inside.x,
+        inside.y + header,
+        inside.width,
+        inside.height - header,
+    ))
+}
+
+pub fn resource_refresh_rect(area: Rect) -> Option<Rect> {
+    let inside = inner(area);
+    (inside.height >= 2 && inside.width >= 6)
+        .then(|| Rect::new(inside.right() - 5, inside.y + 1, 4, 1))
+}
+
+pub fn resource_close_rect(area: Rect) -> Option<Rect> {
+    let modal = help_modal_rect(area)?;
+    Some(Rect::new(modal.right() - 13, modal.y, 11, 1))
+}
+
+pub fn resource_detail_rows_rect(area: Rect) -> Option<(Rect, Option<Rect>)> {
+    let inside = inner(help_modal_rect(area)?);
+    Some(scroll_rows(Rect::new(
+        inside.x,
+        inside.y + 1,
+        inside.width,
+        inside.height.saturating_sub(1),
+    )))
+}
+
 pub fn compute_bento_geometry(
     area: Rect,
     ratios: BentoSplitRatios,
