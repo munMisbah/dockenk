@@ -73,7 +73,7 @@ donk --no-config                           # abaikan config.toml pengguna untuk 
 
 ## Interaksi & Shortcut
 
-Dockenk dirancang tanpa mode berlapis yang membingungkan: shortcut satu karakter aktif saat kartu dashboard fokus, sementara saat **Floating PTY Bash Terminal** aktif seluruh input keyboard diteruskan ke shell container kecuali tombol kontrol modal (`Ctrl+G` atau `Ctrl+Q` keluar shell).
+Shortcut satu karakter aktif saat kartu dashboard normal fokus; `q` tetap menjadi karakter biasa di filter, input teks, dan **Floating PTY Bash Terminal**. Saat PTY aktif, input keyboard (termasuk `Ctrl+Q`) diteruskan ke shell kecuali `Ctrl+G` untuk hide, `F1` untuk bantuan, serta `Shift+PageUp/PageDown` untuk scrollback; gunakan `exit` atau `Ctrl+D` untuk menutup shell. Di modal Help, `q` menutup bantuan dan kembali ke konteks sebelumnya. Layar guard kecil tetap memakai `Ctrl+Q` untuk keluar.
 
 | Tombol / Aksi Mouse | Konteks | Fungsi |
 | --- | --- | --- |
@@ -130,7 +130,7 @@ cargo test --locked --test docker_live -- --ignored --test-threads=1
 
 Socket default adalah `unix:///var/run/docker.sock`; gunakan `DOCKENK_TEST_DOCKER_HOST=unix:///path/absolut/docker.sock` untuk socket Unix lain. Tes tidak menjalankan `sudo` atau mengubah izin socket. Container sementara dibatasi tanpa jaringan, root filesystem read-only, dan tanpa Linux capabilities; cleanup hanya menghapus ID milik tes. Image fixture tetap berada di cache Docker, dan tidak ada operasi prune.
 
-[Pengujian lifecycle terminal](scripts/test-terminal.py) tidak memerlukan izin Docker: startup non-TTY, resize, keluar melalui `Ctrl+Q`, serta sinyal `SIGINT`/`SIGTERM`/`SIGHUP` harus memulihkan `termios`, alternate screen, mouse capture, bracketed paste, dan kursor.
+[Pengujian lifecycle terminal](scripts/test-terminal.py) tidak memerlukan izin Docker: startup non-TTY, resize, keluar melalui `q` maupun `Ctrl+Q`, serta sinyal `SIGINT`/`SIGTERM`/`SIGHUP` harus memulihkan `termios`, alternate screen, mouse capture, bracketed paste, dan kursor.
 
 ```sh
 cargo build --locked --bin donk

@@ -360,7 +360,7 @@ Seluruh shortcut lengkap di bawah ini dikelompokkan secara identik pada modal **
 | Shortcut | Aksi |
 | --- | --- |
 | `F1` / `?` | Buka modal bantuan lengkap (`Esc` atau `F1` kembali ke konteks/modal sebelumnya) |
-| `Ctrl+Q` | Keluar dari Dockenk (memicu konfirmasi jika ada sesi PTY interaktif atau task compose kritis yang sedang berjalan) |
+| `q` / `Ctrl+Q` | Keluar dari dashboard melalui cleanup terpusat; `q` hanya aktif tanpa modifier dan di luar modal/editor teks |
 | `F10` / `Tab` | Pindah fokus ke kartu Bento berikutnya secara melingkar (`1` → `2` → `3` → `4` → `5` → `6` → `1`) |
 | `Shift+F10` / `Shift+Tab` | Pindah fokus ke kartu Bento sebelumnya secara melingkar |
 | `1` .. `6` | Lompat fokus langsung ke Kartu `1` (`Explorer`), `2` (`Live Stats`), `3` (`Live Logs & Inspector`), `4` (`Images`), `5` (`Networks & Mounts`), atau `6` (`Tasks & Pulling`) |
@@ -370,6 +370,11 @@ Seluruh shortcut lengkap di bawah ini dikelompokkan secara identik pada modal **
 | `Alt+P` | Buka dialog **Appearance** (Theme, Color Mode, Icon Profile `Nerd`/`Unicode`/`ASCII`) |
 | `F5` | Paksa refresh state Docker snapshot segera |
 | `Esc` | Tutup modal/dialog, keluar dari mode filter/search, atau keluar dari mode Zoom (`z`) |
+
+`q` di PTY atau editor teks tetap menjadi input; di modal Help, `q` menutup bantuan tanpa keluar dari aplikasi. Layar guard kecil tetap memakai `Ctrl+Q`.
+
+**Target desain, belum tersedia:** konfirmasi keluar saat ada sesi PTY interaktif atau task Compose kritis. Jalur keluar saat ini langsung menutup sesi PTY (termasuk yang diminimalkan) dan worker backend.
+
 
 ### 7.2 Kartu 1 (`Explorer`) — Container & Compose Lifecycle
 

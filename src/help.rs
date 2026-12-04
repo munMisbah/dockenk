@@ -20,8 +20,8 @@ const GLOBAL_ITEMS: &[HelpItem] = &[
         description: "Open full help modal (Esc or F1 returns to previous context/modal)",
     },
     HelpItem {
-        key: "Ctrl+Q",
-        description: "Quit Dockenk (prompts if PTY or critical Compose task is active)",
+        key: "q / Ctrl+Q",
+        description: "Quit dashboard and close PTY sessions (q stays text in inputs/PTY)",
     },
     HelpItem {
         key: "F10 / Tab",
@@ -259,7 +259,7 @@ DOCKER CONNECTION:
 
 KEY RUNTIME SHORTCUTS:
     F1 / ?              Open full interactive help overlay
-    Ctrl+Q              Quit Dockenk
+    q / Ctrl+Q          Quit dashboard (q stays text in inputs/PTY)
     Tab / F10 / 1..6    Switch focus across the 6 Bento cards
     z                   Toggle single-card Zoom
     Alt+P               Open Appearance dialog (Theme, Colors, Icons)

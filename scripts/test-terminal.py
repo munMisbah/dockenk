@@ -56,8 +56,8 @@ def check_terminal(binary, trigger):
             fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
             read_output(0.05)
 
-        if trigger == "Ctrl+Q":
-            os.write(master, b"\x11")
+        if trigger in ("q", "Ctrl+Q"):
+            os.write(master, b"q" if trigger == "q" else b"\x11")
             accepted_codes = {0}
         else:
             number = getattr(signal, trigger)
@@ -111,7 +111,7 @@ def main():
     if b"\x1b" in rejected.stdout + rejected.stderr:
         raise AssertionError("Non-TTY startup emitted terminal escape sequences")
     print("PASS non-TTY: clean rejection without escape sequences")
-    for trigger in ["Ctrl+Q", "SIGINT", "SIGTERM", "SIGHUP"]:
+    for trigger in ["q", "Ctrl+Q", "SIGINT", "SIGTERM", "SIGHUP"]:
         check_terminal(binary, trigger)
 
 

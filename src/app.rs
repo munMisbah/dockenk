@@ -865,7 +865,7 @@ impl App {
         }
 
         // Global shortcuts (DESIGN.md Section 7.1)
-        if is_ctrl_char(key, 'q') {
+        if is_ctrl_char(key, 'q') || (key.code == KeyCode::Char('q') && key.modifiers.is_empty()) {
             self.request_quit();
             return;
         }
@@ -3005,6 +3005,118 @@ mod tests {
     }
 
     #[test]
+    fn q_quits_each_dashboard_pane_with_or_without_zoom() {
+        for pane in '1'..='6' {
+            for zoomed in [false, true] {
+                let mut app = App::new(Options::default(), None, true, None, None);
+                app.handle_resize(120, 36);
+                app.handle_key(key(KeyCode::Char(pane)));
+                if zoomed {
+                    app.handle_key(key(KeyCode::Char('z')));
+                }
+                app.handle_key(key(KeyCode::Char('q')));
+                assert!(app.should_quit, "pane {pane}, zoomed={zoomed}");
+            }
+        }
+    }
+
+    #[test]
+    fn q_requires_an_unmodified_dashboard_key_press() {
+        let mut app = App::new(Options::default(), None, true, None, None);
+        app.handle_resize(120, 36);
+        for event in [
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::SHIFT),
+            KeyEvent::new(
+                KeyCode::Char('q'),
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+            ),
+            KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT),
+            KeyEvent::new_with_kind(
+                KeyCode::Char('q'),
+                KeyModifiers::NONE,
+                KeyEventKind::Release,
+            ),
+        ] {
+            app.handle_key(event);
+            assert!(!app.should_quit, "{event:?}");
+        }
+        app.handle_resize(30, 7);
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(!app.should_quit, "small-screen guard still requires Ctrl+Q");
+        app.handle_key(ctrl('q'));
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn q_stays_text_in_filter_and_pull_input_and_returns_from_help() {
+        let mut app = App::new(Options::default(), None, true, None, None);
+        app.handle_resize(120, 36);
+        app.handle_key(key(KeyCode::Char('p')));
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(app.modal, Modal::PullImage);
+        assert_eq!(app.pull_field.text(), "q");
+        assert!(!app.should_quit);
+
+        app.handle_key(key(KeyCode::F(1)));
+        assert_eq!(app.modal, Modal::Help);
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(app.modal, Modal::PullImage);
+        assert_eq!(app.pull_field.text(), "q");
+        assert!(!app.should_quit);
+        app.handle_key(key(KeyCode::Esc));
+
+        app.handle_key(ctrl('f'));
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(app.filter_editing);
+        assert_eq!(app.filter_field.text(), "q");
+        assert_eq!(app.logs.filter_query, "q");
+        assert!(!app.should_quit);
+        app.handle_key(key(KeyCode::F(1)));
+        assert_eq!(app.modal, Modal::Help);
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(app.modal, Modal::None);
+        assert!(app.filter_editing);
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(app.filter_field.text(), "qq");
+        assert_eq!(app.logs.filter_query, "qq");
+        assert!(!app.should_quit);
+
+        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(
+            app.should_quit,
+            "an applied filter is not a text-editing context"
+        );
+    }
+
+    #[test]
+    fn dashboard_quit_closes_minimized_pty_before_shutdown() {
+        for quit_key in [key(KeyCode::Char('q')), ctrl('q')] {
+            let (tx, mut rx) = mpsc::channel(16);
+            let mut app = App::new(Options::default(), None, true, None, Some(tx)).with_demo_data();
+            app.handle_resize(120, 36);
+            app.handle_key(key(KeyCode::Char('b')));
+            let id = match &app.modal {
+                Modal::PtyBash { container_id } => container_id.clone(),
+                other => panic!("expected PTY modal, got {other:?}"),
+            };
+            assert!(matches!(rx.try_recv(), Ok(BackendCommand::OpenPty { .. })));
+            app.handle_key(ctrl('g'));
+            assert_eq!(app.modal, Modal::None);
+            assert!(app.pty_sessions[&id].minimized);
+            app.handle_key(quit_key);
+            assert!(app.should_quit);
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(BackendCommand::ClosePty { container_id }) if container_id == id
+            ));
+            assert!(matches!(rx.try_recv(), Ok(BackendCommand::Shutdown)));
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
     fn bento_navigation_numbers_tab_and_zoom() {
         let mut app = App::new(Options::default(), None, true, None, None).with_demo_data();
         assert_eq!(app.focused_pane, PaneId::Explorer);
@@ -3106,6 +3218,13 @@ mod tests {
         assert!(matches!(
             rx.try_recv(),
             Ok(BackendCommand::PtyInput { data, .. }) if data == b"q"
+        ));
+
+        app.handle_key(ctrl('q'));
+        assert!(!app.should_quit);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(BackendCommand::PtyInput { data, .. }) if data == b"\x11"
         ));
 
         // Pressing Ctrl+G hides/minimizes PTY without closing session.

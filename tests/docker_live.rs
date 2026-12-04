@@ -445,6 +445,17 @@ async fn interactive_pty_fallback_resize_hide_resume_exit_and_container_stop() -
                 "PTY_DOCKENK_READY",
             )
             .await?;
+        harness.app.handle_paste("DONK_TYPED=");
+        harness.key(KeyCode::Char('q'));
+        harness.key(KeyCode::Enter);
+        assert!(!harness.app.should_quit, "typed q must remain shell input");
+        harness
+            .pty_command(
+                &id,
+                "printf 'KEY_%s_%s\\n' DOCKENK \"$DONK_TYPED\"",
+                "KEY_DOCKENK_q",
+            )
+            .await?;
         harness.assert_pty_size(&id, 0).await?;
         let before = harness.screen();
         harness
