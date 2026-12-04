@@ -151,6 +151,7 @@ sequenceDiagram
 - Supervisor koneksi berjalan di task terpisah dari penerima `BackendCommand`; shutdown tidak menunggu daemon atau timer retry. Status klien aktif dibagikan melalui kanal `watch`, sedangkan input dan rendering tetap di thread UI.
 - Kegagalan koneksi, kegagalan snapshot, serta error/EOF pada stream event memicu status terputus dan percobaan ulang setiap 2 detik. Request versi dibatasi 5 detik dan pembaruan inventaris 10 detik.
 - Saat pulih, supervisor mengambil snapshot baru dan `App` membuka ulang telemetri target yang masih dipilih dengan generasi baru. Event telemetri dari sebelum disconnect ditolak; aksi mutasi dan shell tidak diputar ulang.
+- Event lifecycle Docker membuka ulang stats/logs/inspect untuk container terpilih dengan generasi baru, termasuk saat perubahan terjadi di luar Dockenk atau restart berakhir dengan status `running` yang sama. Event container lain tidak mereset telemetri aktif.
 - Refresh inventaris diserialkan dan event yang datang dalam jendela 300 ms tetap menjadwalkan refresh berikutnya, bukan dibuang. Ini menjaga perubahan terakhir dalam burst tetap terlihat.
 
 ## 6. Model State Produksi dan Invariant

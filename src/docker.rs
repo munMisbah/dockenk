@@ -12,7 +12,7 @@ use bollard::container::{
 };
 use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecResults};
 use bollard::image::{CreateImageOptions, ListImagesOptions, RemoveImageOptions};
-use bollard::models::{ContainerInspectResponse, EventMessage};
+use bollard::models::{ContainerInspectResponse, EventMessage, EventMessageTypeEnum};
 use bollard::system::EventsOptions;
 use futures_util::StreamExt;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
@@ -189,6 +189,9 @@ pub enum BackendEvent {
         containers: Vec<ContainerSummary>,
         images: Vec<ImageSummary>,
         reclaimable_bytes: u64,
+    },
+    ContainerStateChanged {
+        container_id: String,
     },
     ContainerInspectLoaded {
         generation: u64,
@@ -800,6 +803,13 @@ async fn watch_docker_connection(
             item = events.next() => {
                 match item {
                     Some(Ok(event)) if is_inventory_event(&event) => {
+                        if let Some(container_id) = telemetry_target_from_event(&event)
+                            && evt_tx.send(BackendEvent::ContainerStateChanged {
+                                container_id: container_id.to_string(),
+                            }).await.is_err()
+                        {
+                            return Ok(());
+                        }
                         // Preserve the trailing event inside the refresh window.
                         if !refresh_pending {
                             refresh_at = refresh_at.max(tokio::time::Instant::now());
@@ -824,12 +834,25 @@ async fn watch_docker_connection(
     }
 }
 
+fn telemetry_target_from_event(event: &EventMessage) -> Option<&str> {
+    if event.typ != Some(EventMessageTypeEnum::CONTAINER)
+        || !matches!(
+            event.action.as_deref(),
+            Some("start" | "stop" | "die" | "kill" | "pause" | "unpause" | "restart" | "destroy")
+        )
+    {
+        return None;
+    }
+    event.actor.as_ref()?.id.as_deref()
+}
+
 fn is_inventory_event(ev: &EventMessage) -> bool {
     matches!(
         ev.action.as_deref(),
         Some(
             "create"
                 | "start"
+                | "restart"
                 | "stop"
                 | "die"
                 | "kill"

@@ -666,6 +666,13 @@ impl App {
                 self.status_message = sanitize_untrusted_text(&message);
                 self.status_is_error = true;
             }
+            BackendEvent::ContainerStateChanged { container_id } => {
+                if self.daemon_connected
+                    && self.selected_container_id.as_deref() == Some(container_id.as_str())
+                {
+                    self.select_container(Some(container_id));
+                }
+            }
             BackendEvent::SnapshotUpdated {
                 containers,
                 images,
@@ -3327,5 +3334,49 @@ mod tests {
         app.handle_key(key(KeyCode::Home));
         assert_eq!(app.image_selected, 0);
         assert_eq!(app.image_scroll, 0);
+    }
+
+    #[test]
+    fn lifecycle_events_refresh_only_selected_telemetry_and_invalidate_old_samples() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut app = App::new(Options::default(), None, true, None, Some(tx)).with_demo_data();
+        app.daemon_connected = true;
+        let selected = app.selected_container_id.clone().unwrap();
+        let generation = app.selection_gen;
+        app.logs
+            .push_raw_line(None, "retained before lifecycle event", false);
+        app.apply_backend_event(BackendEvent::ContainerStateChanged {
+            container_id: "unselected-container".to_string(),
+        });
+        assert_eq!(app.selection_gen, generation);
+        assert!(!app.logs.visible_lines().is_empty());
+        assert!(rx.try_recv().is_err());
+
+        app.apply_backend_event(BackendEvent::ContainerStateChanged {
+            container_id: selected.clone(),
+        });
+        assert!(app.logs.visible_lines().is_empty());
+        assert_ne!(app.selection_gen, generation);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(BackendCommand::SelectContainer { container_id: Some(id), generation: next })
+                if id == selected && next == app.selection_gen
+        ));
+        app.apply_backend_event(BackendEvent::ContainerStatsSample {
+            generation,
+            sample: ContainerStatsSnapshot {
+                cpu_percent: 99.0,
+                ..Default::default()
+            },
+        });
+        assert_eq!(app.stats.current.cpu_percent, 0.0);
+
+        app.daemon_connected = false;
+        let generation = app.selection_gen;
+        app.apply_backend_event(BackendEvent::ContainerStateChanged {
+            container_id: selected,
+        });
+        assert_eq!(app.selection_gen, generation);
+        assert!(rx.try_recv().is_err());
     }
 }

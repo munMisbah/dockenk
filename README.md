@@ -4,7 +4,7 @@ Cockpit manajemen **Docker & Docker Compose** bergaya *"Swiss Army Knife"* di te
 
 **v0.1.0-draft** saat ini berada pada **tahap spesifikasi dan perancangan arsitektur awal** untuk GNU/Linux x86_64. Isi mockup dan kontrak di bawah merepresentasikan target desain yang disepakati, bukan klaim fitur yang sudah terimplementasi penuh.
 
-[Mockup Antarmuka](#mockup-antarmuka) · [Keunggulan](#keunggulan) · [Mulai cepat](#mulai-cepat) · [Interaksi & Shortcut](#interaksi--shortcut) · [Konfigurasi](#konfigurasi) · [Batasan Desain](#batasan-desain) · [Dokumentasi](#dokumentasi)
+[Mockup Antarmuka](#mockup-antarmuka) · [Keunggulan](#keunggulan) · [Mulai cepat](#mulai-cepat) · [Interaksi & Shortcut](#interaksi--shortcut) · [Konfigurasi](#konfigurasi) · [Pengujian](#pengujian) · [Batasan Desain](#batasan-desain) · [Dokumentasi](#dokumentasi)
 
 ## Mockup Antarmuka
 
@@ -111,6 +111,25 @@ icons = "nerd"       # "nerd" | "unicode" | "ascii"
 - **Penyimpanan Runtime (`Alt+P`):** Mengubah tema, mode warna, atau ikon melalui dialog **Appearance** lalu memilih **Apply** akan menyimpan TOML kanonik secara atomik ke lokasi konfigurasi aktif.
 - **Kebutuhan Nerd Font:** Karena `icons = "nerd"` adalah default untuk menampilkan ikon distro/service (`classify_image`: Alpine, Postgres, Redis, Python, Rust, Nginx, dsb.), pastikan emulator terminal menggunakan **Nerd Font Mono v3+**. Jika font belum tersedia, jalankan `donk --icons unicode --save-config`.
 - **Transparansi Canvas:** Seluruh latar kartu dan canvas menggunakan `Color::Reset` sehingga menyatu dengan background, blur, atau opacity terminal pengguna.
+
+## Pengujian
+
+Tes integrasi [Docker/exec PTY nyata](tests/docker_live.rs) bersifat opt-in saat dijalankan lokal karena memerlukan daemon dan image fixture. Workflow Linux CI menjalankannya secara eksplisit, bukan sekadar mengandalkan tes unit yang memakai fixture API.
+
+```sh
+docker pull alpine:3.23
+docker pull debian:bookworm-slim
+cargo test --locked --test docker_live -- --ignored --test-threads=1
+```
+
+Socket default adalah `unix:///var/run/docker.sock`; gunakan `DOCKENK_TEST_DOCKER_HOST=unix:///path/absolut/docker.sock` untuk socket Unix lain. Tes tidak menjalankan `sudo` atau mengubah izin socket. Container sementara dibatasi tanpa jaringan, root filesystem read-only, dan tanpa Linux capabilities; cleanup hanya menghapus ID milik tes. Image fixture tetap berada di cache Docker, dan tidak ada operasi prune.
+
+[Pengujian lifecycle terminal](scripts/test-terminal.py) tidak memerlukan izin Docker: startup non-TTY, resize, keluar melalui `Ctrl+Q`, serta sinyal `SIGINT`/`SIGTERM`/`SIGHUP` harus memulihkan `termios`, alternate screen, mouse capture, bracketed paste, dan kursor.
+
+```sh
+cargo build --locked --bin donk
+python3 scripts/test-terminal.py --binary target/debug/donk
+```
 
 ## Batasan Desain
 

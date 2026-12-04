@@ -17,6 +17,16 @@ Setiap tahap dirancang secara inkremental dengan pembagian tanggung jawab yang b
 | **Tahap 4** | Image Pulling Multi-Layer, Networks, Volumes & Compose Runner | Pull image (`[p]`) dengan progress bar per-layer di `Tasks & Pulling`, inspeksi/manajemen network & volume, runner `docker compose` (`[c]`), system prune | Direncanakan |
 | **Tahap 5** | Polish, Appearance Persisten (`Alt+P`), Hardening & Distribusi | Konfigurasi `config.toml`, switcher runtime `Alt+P`, matriks pengujian PTY/Linux lengkap, audit sanitasi/keamanan, dan paket rilis `donk` | Direncanakan |
 
+### Cakupan Pengujian Otomatis yang Tersedia
+
+- Tes unit tetap dijalankan oleh Linux CI melalui `cargo test --locked --all-targets`.
+- `tests/docker_live.rs` menggunakan daemon Docker nyata dan dijalankan terpisah dengan `--ignored --test-threads=1`: lifecycle container terpilih, stats/logs/inspect, sanitasi, fallback Bash ke sh, resize exec, hide/resume dengan state shell tetap utuh, shell exit, dan penghentian container dengan PTY background.
+- `scripts/test-terminal.py` menjalankan binary di PTY Linux nyata untuk penolakan non-TTY dan pemulihan terminal setelah resize, `Ctrl+Q`, `SIGINT`, `SIGTERM`, dan `SIGHUP`.
+- Fixture Docker memakai nama/label unik serta container tanpa jaringan dan tanpa capabilities, dengan root filesystem read-only. Cleanup normal berbasis ID; langkah CI `always()` membersihkan sisa fixture berlabel milik run tersebut jika pengujian gagal.
+
+Keberadaan pengujian ini bukan klaim seluruh milestone sudah lulus; kriteria penerimaan produk dan matriks verifikasi lain di bawah tetap berlaku.
+
+
 ---
 
 ## Tahap 0 — Spike & Fondasi Chrome/Terminal

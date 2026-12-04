@@ -26,6 +26,9 @@ jobs:
     name: Format, test, and release build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      DOCKENK_TEST_RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}
+      DOCKENK_TEST_DOCKER_HOST: unix:///var/run/docker.sock
     outputs:
       version: ${{ steps.package.outputs.version }}
     steps:
@@ -48,6 +51,26 @@ jobs:
       - name: Run all target tests
         run: cargo test --locked --all-targets
 
+      - name: Prepare real Docker fixtures
+        run: |
+          docker version
+          docker pull alpine:3.23
+          docker pull debian:bookworm-slim
+
+      - name: Test real Docker and exec PTY
+        run: cargo test --locked --test docker_live -- --ignored --test-threads=1
+
+      - name: Clean up owned Docker fixtures
+        if: always()
+        run: |
+          docker container ls --all --quiet --no-trunc \
+            --filter "label=io.dockenk.test-run=$DOCKENK_TEST_RUN_ID" \
+            > "$RUNNER_TEMP/dockenk-live-containers"
+          mapfile -t fixture_ids < "$RUNNER_TEMP/dockenk-live-containers"
+          if ((${#fixture_ids[@]})); then
+            docker container rm --force --volumes -- "${fixture_ids[@]}"
+          fi
+
       - name: Build release binary
         run: cargo build --locked --release --bin donk
 
@@ -55,6 +78,9 @@ jobs:
         run: |
           target/release/donk --version
           target/release/donk --help
+
+      - name: Test terminal lifecycle in real PTYs
+        run: python3 scripts/test-terminal.py --binary target/release/donk
 
       - name: Package binary and metadata
         id: package
