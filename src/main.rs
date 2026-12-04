@@ -228,7 +228,7 @@ fn run_tui(
 
     {
         let _rt_guard = runtime.enter();
-        let _worker_handle = spawn_docker_worker(host.clone(), cmd_rx, evt_tx);
+        spawn_docker_worker(host.clone(), cmd_rx, evt_tx);
     }
 
     let mut session = TerminalSession::enter()?;

@@ -522,13 +522,15 @@ async fn run_docker_worker(
                         let handle = tokio::spawn(async move {
                             run_compose_task(
                                 task_id,
-                                host_uri,
                                 project,
                                 working_dir,
                                 config_files,
                                 action,
-                                tx,
-                                refresh,
+                                ComposeTaskContext {
+                                    host_uri,
+                                    evt_tx: tx,
+                                    refresh_tx: refresh,
+                                },
                             )
                             .await;
                         })
@@ -1153,7 +1155,7 @@ fn map_inspect_detail(
                     kind: m
                         .typ
                         .as_ref()
-                        .map(|t| sanitize_untrusted_text(&t.to_string()))
+                        .map(|t| sanitize_untrusted_text(t.as_ref()))
                         .unwrap_or_else(|| "volume".to_string()),
                     source: sanitize_untrusted_text(m.source.as_deref().unwrap_or("")),
                     destination: sanitize_untrusted_text(m.destination.as_deref().unwrap_or("")),
@@ -1178,7 +1180,7 @@ fn map_inspect_detail(
         .as_ref()
         .and_then(|hc| hc.restart_policy.as_ref())
         .and_then(|rp| rp.name.as_ref())
-        .map(|n| sanitize_untrusted_text(&n.to_string()))
+        .map(|n| sanitize_untrusted_text(n.as_ref()))
         .unwrap_or_else(|| "no".to_string());
 
     // Produce sanitized JSON with sensitive env values redacted for safe display in Inspect.
@@ -1463,16 +1465,25 @@ impl<R: AsyncRead + Unpin> ComposeOutput<R> {
     }
 }
 
+struct ComposeTaskContext {
+    host_uri: String,
+    evt_tx: mpsc::Sender<BackendEvent>,
+    refresh_tx: mpsc::Sender<()>,
+}
+
 async fn run_compose_task(
     task_id: u64,
-    host_uri: String,
     project: String,
     working_dir: Option<String>,
     config_files: Option<String>,
     action: ComposeAction,
-    evt_tx: mpsc::Sender<BackendEvent>,
-    refresh_tx: mpsc::Sender<()>,
+    context: ComposeTaskContext,
 ) {
+    let ComposeTaskContext {
+        host_uri,
+        evt_tx,
+        refresh_tx,
+    } = context;
     let title = format!(
         "compose {} ({})",
         action.label(),

@@ -273,14 +273,15 @@ fn render_card_frame(
     pane: PaneId,
     title_text: String,
     right_title: Option<Line<'static>>,
-    focused: bool,
-    zoomed: bool,
-    theme: &Theme,
-    icons: IconMode,
+    app: &App,
 ) {
     if area.is_empty() {
         return;
     }
+    let theme = &app.theme;
+    let icons = app.options.icons;
+    let focused = app.focused_pane == pane;
+    let zoomed = app.zoomed_pane == Some(pane);
     let icon = theme::chrome_icon(pane.chrome_icon(), icons);
     let (border_style, title_style) = if focused {
         (
@@ -373,7 +374,7 @@ fn container_status_color(state: &str, healthy_or_zero_exit: bool, theme: &Theme
     }
 }
 
-fn selected_container<'a>(app: &'a App) -> Option<&'a ContainerSummary> {
+fn selected_container(app: &App) -> Option<&ContainerSummary> {
     let id = app.selected_container_id.as_deref()?;
     app.containers.iter().find(|c| c.id == id)
 }
@@ -669,7 +670,6 @@ fn draw_explorer_card(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let icons = app.options.icons;
     let focused = app.focused_pane == PaneId::Explorer;
-    let zoomed = app.zoomed_pane == Some(PaneId::Explorer);
 
     render_card_frame(
         frame,
@@ -677,10 +677,7 @@ fn draw_explorer_card(frame: &mut Frame, area: Rect, app: &App) {
         PaneId::Explorer,
         format!("Explorer ({})", app.containers.len()),
         None,
-        focused,
-        zoomed,
-        theme,
-        icons,
+        app,
     );
 
     let inside = inner(area);
@@ -886,7 +883,8 @@ fn draw_explorer_card(frame: &mut Frame, area: Rect, app: &App) {
                         );
                     }
                 }
-                ExplorerItem::Container(c) => {
+                ExplorerItem::Container(index) => {
+                    let c = &app.containers[*index];
                     // Indent 2 spaces under group
                     x = x.saturating_add(2).min(right);
 
@@ -1008,14 +1006,13 @@ fn gauge_color(percent: f64, normal: Color, theme: &Theme) -> (Color, &'static s
 
 fn render_bar(
     buf: &mut Buffer,
-    x: u16,
-    y: u16,
-    width: u16,
+    area: Rect,
     pct: f64,
     color: Color,
     theme: &Theme,
     icons: IconMode,
 ) {
+    let Rect { x, y, width, .. } = area;
     if width < 3 {
         return;
     }
@@ -1054,8 +1051,6 @@ fn render_bar(
 fn draw_live_stats_card(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let icons = app.options.icons;
-    let focused = app.focused_pane == PaneId::LiveStats;
-    let zoomed = app.zoomed_pane == Some(PaneId::LiveStats);
 
     let title = match selected_container(app) {
         Some(c) => format!(
@@ -1066,17 +1061,7 @@ fn draw_live_stats_card(frame: &mut Frame, area: Rect, app: &App) {
         None => "Live Stats".to_string(),
     };
 
-    render_card_frame(
-        frame,
-        area,
-        PaneId::LiveStats,
-        title,
-        None,
-        focused,
-        zoomed,
-        theme,
-        icons,
-    );
+    render_card_frame(frame, area, PaneId::LiveStats, title, None, app);
 
     let inside = inner(area);
     if inside.is_empty() {
@@ -1126,7 +1111,14 @@ fn draw_live_stats_card(frame: &mut Frame, area: Rect, app: &App) {
     write_clipped(buf, x, y0, 4, "CPU ", muted.add_modifier(Modifier::BOLD));
     x += 4;
     if bar_w > 0 {
-        render_bar(buf, x, y0, bar_w, snap.cpu_percent, cpu_col, theme, icons);
+        render_bar(
+            buf,
+            Rect::new(x, y0, bar_w, 1),
+            snap.cpu_percent,
+            cpu_col,
+            theme,
+            icons,
+        );
         x += bar_w + 1;
     }
     let cpu_label = if snap.cpu_cores > 0 {
@@ -1167,7 +1159,14 @@ fn draw_live_stats_card(frame: &mut Frame, area: Rect, app: &App) {
         write_clipped(buf, x1, y1, 4, "MEM ", muted.add_modifier(Modifier::BOLD));
         x1 += 4;
         if bar_w > 0 {
-            render_bar(buf, x1, y1, bar_w, snap.mem_percent, mem_col, theme, icons);
+            render_bar(
+                buf,
+                Rect::new(x1, y1, bar_w, 1),
+                snap.mem_percent,
+                mem_col,
+                theme,
+                icons,
+            );
             x1 += bar_w + 1;
         }
         let mem_label = if snap.mem_limit_bytes > 0 {
@@ -1241,7 +1240,6 @@ fn draw_logs_inspector_card(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let icons = app.options.icons;
     let focused = app.focused_pane == PaneId::LogsInspector;
-    let zoomed = app.zoomed_pane == Some(PaneId::LogsInspector);
 
     let right_title = if !app.logs.filter_query.is_empty() {
         let clean_q = sanitize_ui_cow(&app.logs.filter_query);
@@ -1281,10 +1279,7 @@ fn draw_logs_inspector_card(frame: &mut Frame, area: Rect, app: &App) {
         PaneId::LogsInspector,
         "Live Logs & Inspector".to_string(),
         right_title,
-        focused,
-        zoomed,
-        theme,
-        icons,
+        app,
     );
 
     let inside = inner(area);
@@ -1417,7 +1412,7 @@ fn draw_logs_tab(
         };
         let sep = if icons == IconMode::Ascii { "|" } else { "│" };
         let gutter_digits = total.max(1).ilog10() as usize + 1;
-        let gutter_digits = gutter_digits.max(3).min(6);
+        let gutter_digits = gutter_digits.clamp(3, 6);
         let gutter_w = (gutter_digits + 2) as u16; // digits + "│" + " "
 
         let mut row_cursor = 0u16;
@@ -1826,7 +1821,6 @@ fn draw_images_card(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let icons = app.options.icons;
     let focused = app.focused_pane == PaneId::Images;
-    let zoomed = app.zoomed_pane == Some(PaneId::Images);
 
     render_card_frame(
         frame,
@@ -1834,10 +1828,7 @@ fn draw_images_card(frame: &mut Frame, area: Rect, app: &App) {
         PaneId::Images,
         format!("Images ({})", app.images.len()),
         None,
-        focused,
-        zoomed,
-        theme,
-        icons,
+        app,
     );
 
     let inside = inner(area);
@@ -1985,7 +1976,6 @@ fn draw_networks_mounts_card(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let icons = app.options.icons;
     let focused = app.focused_pane == PaneId::NetworksMounts;
-    let zoomed = app.zoomed_pane == Some(PaneId::NetworksMounts);
 
     let title = if app.resources.tab == crate::resources::ResourceTab::Context {
         match selected_container(app) {
@@ -1996,17 +1986,7 @@ fn draw_networks_mounts_card(frame: &mut Frame, area: Rect, app: &App) {
         "Networks & Mounts".to_string()
     };
 
-    render_card_frame(
-        frame,
-        area,
-        PaneId::NetworksMounts,
-        title,
-        None,
-        focused,
-        zoomed,
-        theme,
-        icons,
-    );
+    render_card_frame(frame, area, PaneId::NetworksMounts, title, None, app);
 
     let inside = inner(area);
     if inside.is_empty() {
@@ -2223,7 +2203,6 @@ fn draw_tasks_pulling_card(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let icons = app.options.icons;
     let focused = app.focused_pane == PaneId::TasksPulling;
-    let zoomed = app.zoomed_pane == Some(PaneId::TasksPulling);
 
     let active_count = app
         .tasks
@@ -2237,10 +2216,7 @@ fn draw_tasks_pulling_card(frame: &mut Frame, area: Rect, app: &App) {
         PaneId::TasksPulling,
         format!("Tasks & Pulling ({active_count})"),
         None,
-        focused,
-        zoomed,
-        theme,
-        icons,
+        app,
     );
 
     let inside = inner(area);
@@ -2375,9 +2351,7 @@ fn draw_tasks_pulling_card(frame: &mut Frame, area: Rect, app: &App) {
                 if bar_w >= 5 {
                     render_bar(
                         buf,
-                        rows_rect.x + 2,
-                        y_cursor,
-                        bar_w,
+                        Rect::new(rows_rect.x + 2, y_cursor, bar_w, 1),
                         f64::from(pct),
                         st_color,
                         theme,

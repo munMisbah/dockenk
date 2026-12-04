@@ -412,8 +412,7 @@ pub fn compute_bento_geometry(
             let max_left = body
                 .width
                 .saturating_sub(min_right + 1)
-                .min(MAX_LEFT_COL_WIDTH)
-                .max(MIN_LEFT_COL_WIDTH);
+                .clamp(MIN_LEFT_COL_WIDTH, MAX_LEFT_COL_WIDTH);
             let left_w = ratios.left_col_width.clamp(MIN_LEFT_COL_WIDTH, max_left);
 
             let right_x = body.x + left_w + 1;
@@ -441,8 +440,7 @@ pub fn compute_bento_geometry(
             let max_bottom = body
                 .height
                 .saturating_sub(11)
-                .min(MAX_BOTTOM_ROW_HEIGHT)
-                .max(MIN_BOTTOM_ROW_HEIGHT);
+                .clamp(MIN_BOTTOM_ROW_HEIGHT, MAX_BOTTOM_ROW_HEIGHT);
             let bottom_h = ratios
                 .bottom_row_height
                 .clamp(MIN_BOTTOM_ROW_HEIGHT, max_bottom);
@@ -453,8 +451,7 @@ pub fn compute_bento_geometry(
             let max_left = body
                 .width
                 .saturating_sub(min_right + 1)
-                .min(MAX_LEFT_COL_WIDTH)
-                .max(MIN_LEFT_COL_WIDTH);
+                .clamp(MIN_LEFT_COL_WIDTH, MAX_LEFT_COL_WIDTH);
             let left_w = ratios.left_col_width.clamp(MIN_LEFT_COL_WIDTH, max_left);
 
             let right_x = body.x + left_w + 1;

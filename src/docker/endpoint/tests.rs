@@ -357,9 +357,8 @@ fn missing_invalid_and_mismatched_tls_files_fail_before_using_a_client() {
             .unwrap(),
             _ => unreachable!(),
         }
-        let error = connect_with_settings("https://localhost:9", &fixture.settings())
-            .err()
-            .expect(case);
+        let error =
+            connect_with_settings("https://localhost:9", &fixture.settings()).expect_err(case);
         assert!(error.contains("TLS"), "{case}: {error}");
         assert!(
             !error.contains("-----BEGIN"),

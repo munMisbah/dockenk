@@ -436,8 +436,8 @@ impl App {
             .position(|item| matches!(item, ExplorerItem::Container(_)))
         {
             self.explorer_selected = pos;
-            if let ExplorerItem::Container(c) = &self.explorer_items[pos] {
-                self.selected_container_id = Some(c.id.clone());
+            if let ExplorerItem::Container(index) = &self.explorer_items[pos] {
+                self.selected_container_id = Some(self.containers[*index].id.clone());
             }
         }
 
@@ -1173,13 +1173,12 @@ impl App {
                 };
                 if cancel.contains((col, row).into()) {
                     self.cancel_confirmation();
-                } else if confirm.contains((col, row).into()) {
-                    if let Modal::ConfirmDestructive(dialog) =
+                } else if confirm.contains((col, row).into())
+                    && let Modal::ConfirmDestructive(dialog) =
                         std::mem::replace(&mut self.modal, Modal::None)
-                    {
-                        self.geometry_valid = false;
-                        self.execute_confirmed_action(dialog);
-                    }
+                {
+                    self.geometry_valid = false;
+                    self.execute_confirmed_action(dialog);
                 }
                 return;
             }
@@ -1329,8 +1328,8 @@ impl App {
                             self.rebuild_explorer_items();
                             self.geometry_valid = false;
                         }
-                        ExplorerItem::Container(c) => {
-                            self.select_container(Some(c.id));
+                        ExplorerItem::Container(index) => {
+                            self.select_container(Some(self.containers[index].id.clone()));
                         }
                     }
                 }
@@ -2051,8 +2050,8 @@ impl App {
                             self.rebuild_explorer_items();
                             self.geometry_valid = false;
                         }
-                        ExplorerItem::Container(c) => {
-                            self.select_container(Some(c.id));
+                        ExplorerItem::Container(index) => {
+                            self.select_container(Some(self.containers[index].id.clone()));
                             if key.code == KeyCode::Enter {
                                 self.focused_pane = PaneId::LogsInspector;
                                 self.geometry_valid = false;
@@ -2527,10 +2526,11 @@ impl App {
     fn trigger_explorer_start(&mut self) {
         if let Some(item) = self.explorer_items.get(self.explorer_selected).cloned() {
             match item {
-                ExplorerItem::Container(c) => {
+                ExplorerItem::Container(index) => {
+                    let c = &self.containers[index];
                     let safe = sanitize_untrusted_text(&c.name);
                     self.send_cmd(BackendCommand::ContainerLifecycle {
-                        container_id: c.id,
+                        container_id: c.id.clone(),
                         action: LifecycleAction::Start,
                     });
                     self.status_message = format!("Starting container '{safe}'...");
@@ -2552,10 +2552,11 @@ impl App {
     fn trigger_explorer_stop(&mut self) {
         if let Some(item) = self.explorer_items.get(self.explorer_selected).cloned() {
             match item {
-                ExplorerItem::Container(c) => {
+                ExplorerItem::Container(index) => {
+                    let c = &self.containers[index];
                     let safe = sanitize_untrusted_text(&c.name);
                     self.send_cmd(BackendCommand::ContainerLifecycle {
-                        container_id: c.id,
+                        container_id: c.id.clone(),
                         action: LifecycleAction::Stop,
                     });
                     self.status_message = format!("Stopping container '{safe}'...");
@@ -2588,10 +2589,11 @@ impl App {
     fn trigger_explorer_restart(&mut self) {
         if let Some(item) = self.explorer_items.get(self.explorer_selected).cloned() {
             match item {
-                ExplorerItem::Container(c) => {
+                ExplorerItem::Container(index) => {
+                    let c = &self.containers[index];
                     let safe = sanitize_untrusted_text(&c.name);
                     self.send_cmd(BackendCommand::ContainerLifecycle {
-                        container_id: c.id,
+                        container_id: c.id.clone(),
                         action: LifecycleAction::Restart,
                     });
                     self.status_message = format!("Restarting container '{safe}'...");
@@ -2631,7 +2633,7 @@ impl App {
 
     fn selected_explorer_container(&self) -> Option<ContainerSummary> {
         match self.explorer_items.get(self.explorer_selected) {
-            Some(ExplorerItem::Container(c)) => Some(c.clone()),
+            Some(ExplorerItem::Container(index)) => Some(self.containers[*index].clone()),
             _ => None,
         }
     }
@@ -2647,13 +2649,16 @@ impl App {
                 working_dir.clone(),
                 self.find_compose_config_files(project),
             )),
-            Some(ExplorerItem::Container(c)) => c.compose_project.as_ref().map(|project| {
-                (
-                    project.clone(),
-                    c.compose_working_dir.clone(),
-                    c.compose_config_files.clone(),
-                )
-            }),
+            Some(ExplorerItem::Container(index)) => {
+                let c = &self.containers[*index];
+                c.compose_project.as_ref().map(|project| {
+                    (
+                        project.clone(),
+                        c.compose_working_dir.clone(),
+                        c.compose_config_files.clone(),
+                    )
+                })
+            }
             _ => None,
         }
     }
@@ -2678,12 +2683,11 @@ impl App {
     }
 
     fn sync_selection_from_explorer(&mut self) {
-        if let Some(ExplorerItem::Container(c)) =
-            self.explorer_items.get(self.explorer_selected).cloned()
+        if let Some(ExplorerItem::Container(index)) =
+            self.explorer_items.get(self.explorer_selected)
+            && self.selected_container_id.as_deref() != Some(self.containers[*index].id.as_str())
         {
-            if self.selected_container_id.as_deref() != Some(c.id.as_str()) {
-                self.select_container(Some(c.id));
-            }
+            self.select_container(Some(self.containers[*index].id.clone()));
         }
     }
 
@@ -2699,7 +2703,9 @@ impl App {
                 .iter()
                 .enumerate()
                 .find_map(|(idx, item)| match item {
-                    ExplorerItem::Container(c) => Some((idx, c.id.clone())),
+                    ExplorerItem::Container(index) => {
+                        Some((idx, self.containers[*index].id.clone()))
+                    }
                     _ => None,
                 });
 
@@ -3494,7 +3500,7 @@ mod tests {
         assert_eq!(app.selected_container_id.as_deref(), Some("live-cid-001"));
         assert!(matches!(
             app.explorer_items.get(app.explorer_selected),
-            Some(ExplorerItem::Container(c)) if c.id == "live-cid-001"
+            Some(ExplorerItem::Container(index)) if app.containers[*index].id == "live-cid-001"
         ));
         assert!(matches!(
             rx.try_recv(),

@@ -20,6 +20,7 @@ Setiap tahap dirancang secara inkremental dengan pembagian tanggung jawab yang b
 ### Cakupan Pengujian Otomatis yang Tersedia
 
 - Tes unit tetap dijalankan oleh Linux CI melalui `cargo test --locked --all-targets`.
+- Quality gate memakai `cargo fmt --all -- --check` dan `cargo clippy --locked --all-targets --no-deps -- -D warnings` pada toolchain yang dipin. Warning kode proyek, termasuk target tes, menggagalkan CI; dependency eksternal tidak dilint.
 - `tests/docker_live.rs` menggunakan daemon Docker nyata dengan `--ignored --test-threads=1`: lifecycle, stats/logs/inspect, sanitasi, Bash/sh, resize/hide/resume/exit PTY, serta inventori network/volume dengan referensi container non-running dan resource yang dihapus di luar aplikasi.
 - `scripts/test-terminal.py` menjalankan binary di PTY Linux nyata untuk penolakan non-TTY dan pemulihan terminal setelah resize, `Ctrl+Q`, `SIGINT`, `SIGTERM`, dan `SIGHUP`.
 - `scripts/test-resource-inventory.py` menjalankan binary di PTY nyata dengan API fixture lokal: daftar/detail global tanpa container, IPAM/path panjang, stabilitas target refresh, Help, error/partial/kosong, serta layar kecil. Tes ini berbeda dari pengujian daemon nyata.
@@ -50,7 +51,7 @@ Tujuan: membangun kerangka dasar aplikasi TUI yang stabil, bebas flicker, dan am
 - Koeksistensi event loop `crossterm` (terminal input) dengan channel event async `tokio` (`mpsc`) tanpa menyebabkan kelaparan thread (*starvation*) atau pemakaian CPU tinggi saat idle.
 
 ### Kriteria Bukti Kelulusan
-- `cargo fmt --check`, `cargo clippy`, `cargo test`, dan `cargo build --bin donk` lolos tanpa warning.
+- `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets --no-deps -- -D warnings`, tes terkait, dan `cargo build --bin donk` lolos tanpa warning.
 - Menjalankan `donk` tanpa TTY atau dengan argumen tidak valid keluar dengan kode nonzero tanpa mencetak escape sequence kontrol terminal.
 - Pada sesi PTY `120×36`, `donk` berhasil terhubung ke Docker daemon (atau menampilkan kartu/status error yang jelas dan tetap responsif jika socket tidak dapat diakses), merender frame `Status` dan `Helper`, serta keluar bersih dengan `q` / `Ctrl+Q` sambil memulihkan `termios`, alternate screen, mouse capture, dan bracketed paste.
 - Unit test membuktikan pemetaan warna `Notefart Dark`/`Light`/`Terminal`, mode `none` tanpa SGR warna eksplisit, serta klasifikasi `classify_image` pada ketiga `IconMode` (`Nerd`, `Unicode`, `Ascii`).

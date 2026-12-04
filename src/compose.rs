@@ -18,15 +18,13 @@ pub struct ContainerSummary {
     pub compose_config_files: Option<String>,
 }
 
-/// Aggregated Docker Compose project grouping containers by `com.docker.compose.project`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ComposeGroup {
-    pub project: String,
-    pub working_dir: Option<String>,
-    pub config_files: Option<String>,
-    pub running_count: usize,
-    pub total_count: usize,
-    pub containers: Vec<ContainerSummary>,
+/// Compose project grouping indices into the current container snapshot.
+struct ComposeGroup {
+    project: String,
+    working_dir: Option<String>,
+    running_count: usize,
+    total_count: usize,
+    containers: Vec<usize>,
 }
 
 /// Flattened tree row rendered inside the `[1] Explorer` Bento card.
@@ -43,7 +41,8 @@ pub enum ExplorerItem {
         count: usize,
         expanded: bool,
     },
-    Container(ContainerSummary),
+    /// Index into the container snapshot used to build this tree.
+    Container(usize),
 }
 
 /// Supported stack-level Docker Compose actions executed without a shell wrapper.
@@ -74,48 +73,42 @@ impl ComposeAction {
 }
 
 /// Groups containers deterministically into sorted Compose project groups and standalone items.
-pub fn build_compose_groups(
-    containers: &[ContainerSummary],
-) -> (Vec<ComposeGroup>, Vec<ContainerSummary>) {
-    let mut grouped: BTreeMap<String, ComposeGroup> = BTreeMap::new();
-    let mut standalone: Vec<ContainerSummary> = Vec::new();
+fn build_compose_groups(containers: &[ContainerSummary]) -> (Vec<ComposeGroup>, Vec<usize>) {
+    let mut grouped: BTreeMap<&str, ComposeGroup> = BTreeMap::new();
+    let mut standalone: Vec<usize> = Vec::new();
 
-    for container in containers {
+    for (index, container) in containers.iter().enumerate() {
         if let Some(project) = container
             .compose_project
             .as_deref()
             .filter(|p| !p.trim().is_empty())
         {
-            let entry = grouped
-                .entry(project.to_string())
-                .or_insert_with(|| ComposeGroup {
-                    project: project.to_string(),
-                    working_dir: container.compose_working_dir.clone(),
-                    config_files: container.compose_config_files.clone(),
-                    running_count: 0,
-                    total_count: 0,
-                    containers: Vec::new(),
-                });
+            let entry = grouped.entry(project).or_insert_with(|| ComposeGroup {
+                project: project.to_string(),
+                working_dir: container.compose_working_dir.clone(),
+                running_count: 0,
+                total_count: 0,
+                containers: Vec::new(),
+            });
 
             if entry.working_dir.is_none() {
                 entry.working_dir = container.compose_working_dir.clone();
-            }
-            if entry.config_files.is_none() {
-                entry.config_files = container.compose_config_files.clone();
             }
             if container.state.eq_ignore_ascii_case("running") {
                 entry.running_count += 1;
             }
             entry.total_count += 1;
-            entry.containers.push(container.clone());
+            entry.containers.push(index);
         } else {
-            standalone.push(container.clone());
+            standalone.push(index);
         }
     }
 
     let mut groups: Vec<ComposeGroup> = grouped.into_values().collect();
     for group in &mut groups {
-        group.containers.sort_by(|a, b| {
+        group.containers.sort_by(|&a, &b| {
+            let a = &containers[a];
+            let b = &containers[b];
             let a_svc = a.compose_service.as_deref().unwrap_or(&a.name);
             let b_svc = b.compose_service.as_deref().unwrap_or(&b.name);
             a_svc
@@ -125,7 +118,11 @@ pub fn build_compose_groups(
         });
     }
 
-    standalone.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    standalone.sort_by(|&a, &b| {
+        let a = &containers[a];
+        let b = &containers[b];
+        a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id))
+    });
     (groups, standalone)
 }
 
@@ -149,8 +146,8 @@ pub fn group_containers(
             expanded,
         });
         if expanded {
-            for container in group.containers {
-                items.push(ExplorerItem::Container(container));
+            for index in group.containers {
+                items.push(ExplorerItem::Container(index));
             }
         }
     }
@@ -161,8 +158,8 @@ pub fn group_containers(
             expanded: standalone_expanded,
         });
         if standalone_expanded {
-            for container in standalone {
-                items.push(ExplorerItem::Container(container));
+            for index in standalone {
+                items.push(ExplorerItem::Container(index));
             }
         }
     }
@@ -336,8 +333,12 @@ mod tests {
                 ..
             } if project == "web-stack"
         ));
-        assert!(matches!(&items[1], ExplorerItem::Container(c) if c.id == "c1"));
-        assert!(matches!(&items[2], ExplorerItem::Container(c) if c.id == "c2"));
+        assert!(
+            matches!(&items[1], ExplorerItem::Container(index) if containers[*index].id == "c1")
+        );
+        assert!(
+            matches!(&items[2], ExplorerItem::Container(index) if containers[*index].id == "c2")
+        );
         assert!(matches!(
             &items[3],
             ExplorerItem::StandaloneHeader {
@@ -348,7 +349,9 @@ mod tests {
 
         let items_all = group_containers(&containers, &expanded, true);
         assert_eq!(items_all.len(), 5);
-        assert!(matches!(&items_all[4], ExplorerItem::Container(c) if c.id == "c3"));
+        assert!(
+            matches!(&items_all[4], ExplorerItem::Container(index) if containers[*index].id == "c3")
+        );
     }
 
     #[test]

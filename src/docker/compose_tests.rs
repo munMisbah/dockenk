@@ -91,13 +91,15 @@ async fn invalid_compose_input_finishes_the_queued_ui_task_without_a_false_exit_
         let (refresh, _) = mpsc::channel(1);
         run_compose_task(
             task_id,
-            "unix:///nonexistent/donk-compose-unused.sock".to_string(),
             project,
             working_dir,
             config_files,
             action,
-            event_tx,
-            refresh,
+            ComposeTaskContext {
+                host_uri: "unix:///nonexistent/donk-compose-unused.sock".to_string(),
+                evt_tx: event_tx,
+                refresh_tx: refresh,
+            },
         )
         .await;
         while let Some(event) = events.recv().await {

@@ -308,7 +308,7 @@ impl Harness {
         for _ in 0..=self.app.explorer_items.len() {
             if matches!(
                 self.app.explorer_items.get(self.app.explorer_selected),
-                Some(ExplorerItem::Container(container)) if container.id == id
+                Some(ExplorerItem::Container(index)) if self.app.containers[*index].id == id
             ) && self.app.selected_container_id.as_deref() == Some(id)
             {
                 return Ok(());

@@ -48,6 +48,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Check Clippy without warnings
+        run: cargo clippy --locked --all-targets --no-deps -- -D warnings
+
       - name: Run all target tests
         run: cargo test --locked --all-targets
 

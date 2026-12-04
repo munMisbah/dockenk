@@ -433,12 +433,12 @@ impl App {
         } else {
             self.scrollbar_pointer(mouse, rail, total, usize::from(rows.height), old)
         };
-        if let Some(offset) = offset {
-            if let Modal::ResourceDetail { scroll, .. } = &mut self.modal {
-                *scroll = offset.min(total.saturating_sub(usize::from(rows.height)));
-                if *scroll != old {
-                    self.geometry_valid = false;
-                }
+        if let Some(offset) = offset
+            && let Modal::ResourceDetail { scroll, .. } = &mut self.modal
+        {
+            *scroll = offset.min(total.saturating_sub(usize::from(rows.height)));
+            if *scroll != old {
+                self.geometry_valid = false;
             }
         }
     }

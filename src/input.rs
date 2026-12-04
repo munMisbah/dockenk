@@ -128,7 +128,7 @@ impl InputDecoder {
     /// into the decoder. Returns `Err(UnexpectedEof)` on EOF.
     pub fn read_stdin(&mut self) -> io::Result<usize> {
         let stdin_fd = stdin();
-        match rustix_read(&stdin_fd, &mut self.read_buf) {
+        match rustix_read(stdin_fd, &mut self.read_buf) {
             Ok(0) => Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "stdin reached EOF",
@@ -984,7 +984,7 @@ mod tests {
     fn overlong_csi_over_64_bytes_is_discarded() {
         let mut dec = InputDecoder::new();
         dec.feed(b"\x1b[");
-        dec.feed(&vec![b'9'; 70]);
+        dec.feed(&[b'9'; 70]);
         dec.feed(b"~ok");
         assert_eq!(
             dec.next_event(),

@@ -131,6 +131,13 @@ Prioritas endpoint: **`--host` > `DOCKER_HOST` > `host` di `config.toml` > `unix
 
 ## Pengujian
 
+Quality gate lokal dan Linux CI memakai toolchain yang dipin di `rust-toolchain.toml`, termasuk komponen rustfmt dan Clippy. Warning pada library, binary, dan kode tes menggagalkan CI; dependency eksternal tidak ikut dilint:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets --no-deps -- -D warnings
+```
+
 Tes integrasi [Docker/exec PTY nyata](tests/docker_live.rs) bersifat opt-in saat dijalankan lokal karena memerlukan daemon dan image fixture. Workflow Linux CI menjalankannya secara eksplisit, bukan sekadar mengandalkan tes unit yang memakai fixture API.
 
 ```sh

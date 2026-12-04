@@ -177,6 +177,7 @@ State aplikasi di dalam `App` dibagi menjadi empat domain yang memiliki batas mu
 
 - **Domain Inventaris & Topologi (`InventoryState`):**
   - `containers: Vec<ContainerSummary>` dan `compose_tree: Vec<ExplorerNode>` yang dibangun secara deterministik oleh `compose.rs`.
+  - Baris `ExplorerItem::Container` menyimpan indeks ke `containers`, bukan salinan DTO. Tree dibangun ulang ketika snapshot container diganti, sebelum input/render berikutnya; seleksi aktif dan target aksi tetap memakai ID container yang stabil.
   - `images: Vec<ImageEntry>` yang telah diperkaya dengan hasil `theme::classify_image(&repo_tag)`.
   - `networks: Vec<NetworkTopology>` dan `volumes: Vec<VolumeMountInfo>`.
   - Daftar ini diperbarui secara reaktif melalui stream `docker events` (misal container `start`, `die`, `destroy`, image `pull`, `delete`) ditambah rekonsiliasi snapshot periodik ringan.
