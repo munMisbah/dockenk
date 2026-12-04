@@ -54,7 +54,7 @@ Jalankan binary **`donk`** dari terminal yang memiliki akses ke daemon Docker (a
 ```sh
 donk                                       # koneksi ke socket Docker default (/var/run/docker.sock)
 donk --host unix:///run/user/1000/docker.sock  # gunakan rootless Docker socket
-donk --host ssh://deploy@10.0.1.15         # kelola daemon Docker remote lewat SSH
+DOCKER_CERT_PATH="$HOME/.docker" donk --host https://docker.example:2376  # remote Docker dengan TLS terverifikasi
 donk --theme light --colors 256            # gunakan palet Notefart Light pada terminal 256-warna
 donk --icons unicode                       # fallback ikon Unicode standar tanpa Nerd Font
 donk --theme dark --icons nerd --save-config   # simpan preferensi ke config.toml lalu keluar
@@ -63,7 +63,7 @@ donk --no-config                           # abaikan config.toml pengguna untuk 
 
 | Flag CLI | Nilai yang Didukung | Deskripsi |
 | --- | --- | --- |
-| `--host <URI>` | `unix://...`, `tcp://...`, `ssh://...` | Override endpoint Docker daemon (`DOCKER_HOST`) |
+| `--host <URI>` | `unix://...`, `http://...`, `https://...`, `tcp://...` | Override endpoint Docker daemon (`DOCKER_HOST`); SSH belum didukung |
 | `--theme <MODE>` | `dark` (default), `light`, `terminal` | Pilih palet warna semantik Notefart |
 | `--colors <MODE>` | `auto` (default), `truecolor`, `256`, `16`, `none` | Batasi kedalaman warna output terminal (alias: `--color`) |
 | `--icons <MODE>` | `nerd` (default), `unicode`, `ascii` | Pilih profil glyph ikon dan dekorasi bingkai |
@@ -108,6 +108,12 @@ colors = "auto"      # "auto" | "truecolor" | "256" | "16" | "none"
 icons = "nerd"       # "nerd" | "unicode" | "ascii"
 ```
 
+Prioritas endpoint: **`--host` > `DOCKER_HOST` > `host` di `config.toml` > `unix:///var/run/docker.sock`**. API Docker dan subprocess Compose selalu memakai endpoint yang sama; `DOCKER_CONTEXT` tidak boleh mengalihkan Compose ke daemon lain.
+
+**Koneksi TLS:** `https://` selalu memverifikasi CA, masa berlaku sertifikat, dan nama host, sekalipun `DOCKER_TLS_VERIFY` tidak diisi. Sediakan `ca.pem`, `cert.pem`, dan `key.pem` untuk autentikasi TLS Docker di direktori `DOCKER_CERT_PATH`, atau `DOCKER_CONFIG`, atau `$HOME/.docker` (urutan prioritas tersebut). Path direktori relatif dihitung dari direktori saat aplikasi berjalan, bukan direktori project Compose. File hilang, PEM tidak valid, atau pasangan sertifikat/key yang tidak cocok menghasilkan error; tidak ada fallback ke daemon lain atau TLS tanpa verifikasi.
+
+`tcp://` memakai TLS terverifikasi jika `DOCKER_TLS_VERIFY` atau `DOCKER_TLS` berisi nilai nonkosong (termasuk `0`); tanpa keduanya, koneksi TCP tidak terenkripsi. `http://` selalu tidak terenkripsi. Tanpa port eksplisit, HTTP/HTTPS memakai `80`/`443`, sedangkan TCP memakai `2375` atau `2376` saat TLS aktif. URI network hanya menerima host dan port, tanpa userinfo, path tambahan, query, atau fragment.
+
 - **Penyimpanan Runtime (`Alt+P`):** Mengubah tema, mode warna, atau ikon melalui dialog **Appearance** lalu memilih **Apply** akan menyimpan TOML kanonik secara atomik ke lokasi konfigurasi aktif.
 - **Kebutuhan Nerd Font:** Karena `icons = "nerd"` adalah default untuk menampilkan ikon distro/service (`classify_image`: Alpine, Postgres, Redis, Python, Rust, Nginx, dsb.), pastikan emulator terminal menggunakan **Nerd Font Mono v3+**. Jika font belum tersedia, jalankan `donk --icons unicode --save-config`.
 - **Transparansi Canvas:** Seluruh latar kartu dan canvas menggunakan `Color::Reset` sehingga menyatu dengan background, blur, atau opacity terminal pengguna.
@@ -129,6 +135,12 @@ Socket default adalah `unix:///var/run/docker.sock`; gunakan `DOCKENK_TEST_DOCKE
 ```sh
 cargo build --locked --bin donk
 python3 scripts/test-terminal.py --binary target/debug/donk
+```
+
+Tes endpoint TLS memakai CA/client/server sementara serta API fixture lokal, tanpa memerlukan daemon Docker. Dua tes CLI tambahan membutuhkan binary `docker` dan plugin Compose, tetapi tidak mengakses socket Docker pengguna:
+
+```sh
+cargo test --locked --lib docker::endpoint::tests -- --include-ignored
 ```
 
 ## Batasan Desain

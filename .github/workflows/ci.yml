@@ -51,6 +51,9 @@ jobs:
       - name: Run all target tests
         run: cargo test --locked --all-targets
 
+      - name: Test remote endpoint routing with Docker CLI
+        run: cargo test --locked --lib docker::endpoint::tests -- --ignored
+
       - name: Prepare real Docker fixtures
         run: |
           docker version

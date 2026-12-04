@@ -35,7 +35,7 @@ Nama modul di bawah ini menetapkan batas tanggung jawab arsitektural di dalam cr
 | `chrome.rs` | Perhitungan geometri deterministik (`Regions`, `BentoAreas`, `PaneAreas`, `ModalArea`), aturan split rasio kolom/baris Bento, drag divider vertikal/horizontal (`⋮`), mode Zoom satu kartu, guard ukuran minimum terminal, dan tabel hit-testing mouse. |
 | `theme.rs` | Palet semantik Notefart precomputed (`Notefart Dark`, `Notefart Light`, `Terminal`) dengan canvas `Color::Reset`, degradasi warna (`Truecolor`, `Ansi256`, `Ansi16`, `None`), profil ikon (`IconMode::Nerd` default, `Unicode`, `Ascii`), dan fungsi klasifikasi otomatis image `classify_image`. |
 | `ui.rs` | Pure renderer Ratatui: menggambar Header, 6 kartu Bento (`Explorer`, `Live Stats`, `Live Logs & Inspector`, `Images`, `Networks & Mounts`, `Tasks & Pulling`), Floating Bash Terminal modal, dialog konfirmasi destruktif, Appearance (`Alt+P`), Help (`F1`), frame `Status` 3 baris, dan baris `Helper`. |
-| `docker.rs` | Supervisor koneksi `bollard::Docker`, loop pemantau `docker events` real-time, pengambilan snapshot daftar container/image/network/volume, eksekusi lifecycle container (`start`, `stop`, `restart`, `pause`, `kill`, `remove`), pull image per-layer dengan agregasi progress, serta manajer task stream per container terpilih. |
+| `docker.rs` | Supervisor koneksi `bollard::Docker`, loop pemantau `docker events` real-time, pengambilan snapshot daftar container/image/network/volume, eksekusi lifecycle container (`start`, `stop`, `restart`, `pause`, `kill`, `remove`), pull image per-layer dengan agregasi progress, serta manajer task stream per container terpilih. Submodul `docker/endpoint.rs` memvalidasi URI dan TLS, serta memaksa API dan argv Compose memakai host, port, dan verifikasi TLS yang sama tanpa fallback ke daemon default. |
 | `compose.rs` | Pengelompokan container berdasarkan label `com.docker.compose.project` dan `com.docker.compose.service` menjadi hierarki pohon di `Explorer`, serta async runner untuk aksi stack (`docker compose up -d`, `down`, `restart`, `pull`, `build`) dengan streaming `stdout`/`stderr` terstruktur ke kartu `Tasks & Pulling`. |
 | `logs.rs` | Struktur bounded ring buffer (`VecDeque`) untuk log container aktif (maksimum 10.000 baris atau 8 MiB payload), sanitasi karakter kontrol dan urutan escape berbahaya, pendeteksi/formatter JSON log opsional, serta indeks pencarian dan filter sub-string (`Ctrl+F`). |
 | `stats.rs` | Kalkulator metrik real-time dari payload stream `bollard` (`CPU %` berbasis delta `cpu_Usage` dan `system_cpu_usage` antar-sampel, pemakaian `Memory` dan persentase limit, laju `Net I/O` RX/TX, `Block I/O` Read/Write, jumlah `PIDs`), beserta ring buffer riwayat pendek (60 titik) untuk gauge dan sparkline. |
@@ -92,7 +92,7 @@ flowchart LR
     CmdChan --> ComposeRun
     CmdChan --> PtyTask
 
-    DockerSup <-->|"Unix Socket / HTTP"| DockerSock
+    DockerSup <-->|"Unix Socket / HTTP(S)"| DockerSock
     StreamTask <-->|"Streaming Stats & Logs"| DockerSock
     PtyTask <-->|"Duplex Exec TTY Stream"| DockerSock
     ComposeRun <-->|"Spawn No-Shell Process"| ComposeCli

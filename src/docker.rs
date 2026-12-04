@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -23,6 +22,9 @@ use tokio::task::AbortHandle;
 use crate::compose::{ComposeAction, ContainerSummary, build_compose_args};
 use crate::logs::{MAX_SINGLE_LINE_BYTES, TRUNCATED_SUFFIX, sanitize_untrusted_text};
 use crate::stats::{ContainerStatsSnapshot, format_bytes, from_bollard_stats};
+
+mod endpoint;
+use endpoint::{configure_docker_command, connect_docker_endpoint, display_docker_host};
 
 const DEFAULT_DOCKER_SOCKET: &str = "unix:///var/run/docker.sock";
 const DOCKER_RECONNECT_DELAY: Duration = Duration::from_secs(2);
@@ -327,11 +329,8 @@ fn short_hash(id: &str) -> String {
 }
 
 fn resolve_docker_host(explicit_host: Option<String>) -> String {
-    if let Some(h) = explicit_host
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-    {
-        return h;
+    if let Some(host) = explicit_host {
+        return host.trim().to_string();
     }
     if let Ok(env_host) = std::env::var("DOCKER_HOST") {
         let trimmed = env_host.trim();
@@ -340,51 +339,6 @@ fn resolve_docker_host(explicit_host: Option<String>) -> String {
         }
     }
     DEFAULT_DOCKER_SOCKET.to_string()
-}
-
-/// Validates and opens a `bollard::Docker` client for the configured endpoint URI.
-fn connect_docker_endpoint(uri: &str) -> Result<Docker, String> {
-    let trimmed = uri.trim();
-    if let Some(sock_path) = trimmed
-        .strip_prefix("unix://")
-        .or_else(|| trimmed.starts_with('/').then_some(trimmed))
-    {
-        let path = Path::new(sock_path);
-        if !path.is_absolute() {
-            return Err(format!(
-                "Unix Docker socket path must be absolute: {sock_path}"
-            ));
-        }
-        match std::fs::metadata(path) {
-            Ok(meta) => {
-                if !meta.file_type().is_socket() {
-                    return Err(format!(
-                        "Docker endpoint '{sock_path}' is not a Unix domain socket"
-                    ));
-                }
-            }
-            Err(err) => {
-                return Err(format!("Cannot access Docker socket '{sock_path}': {err}"));
-            }
-        }
-        Docker::connect_with_unix(sock_path, 120, bollard::API_DEFAULT_VERSION)
-            .map_err(|e| format!("Failed to connect to Unix socket '{sock_path}': {e}"))
-    } else if trimmed.starts_with("http://") || trimmed.starts_with("tcp://") {
-        let http_uri = if let Some(rest) = trimmed.strip_prefix("tcp://") {
-            format!("http://{rest}")
-        } else {
-            trimmed.to_string()
-        };
-        Docker::connect_with_http(&http_uri, 120, bollard::API_DEFAULT_VERSION)
-            .map_err(|e| format!("Failed to connect to HTTP Docker host '{trimmed}': {e}"))
-    } else if trimmed.starts_with("https://") {
-        Docker::connect_with_defaults()
-            .map_err(|e| format!("Failed to connect to HTTPS Docker host '{trimmed}': {e}"))
-    } else {
-        Err(format!(
-            "Unsupported Docker host URI scheme '{trimmed}' (expected unix://, http://, or https://)"
-        ))
-    }
 }
 
 struct ActivePty {
@@ -428,7 +382,7 @@ async fn run_docker_worker(
     let (internal_refresh_tx, internal_refresh_rx) = mpsc::channel::<()>(8);
     let (docker_tx, mut docker_rx) = watch::channel(None);
     let connection_task = tokio::spawn(supervise_docker_connection(
-        host_uri,
+        host_uri.clone(),
         internal_refresh_rx,
         docker_tx,
         evt_tx.clone(),
@@ -536,13 +490,22 @@ async fn run_docker_worker(
                         });
                     }
                     BackendCommand::RunCompose { project, working_dir, config_files, action } => {
+                        if docker.is_none() {
+                            let _ = evt_tx.send(BackendEvent::StatusNotice {
+                                message: "Docker daemon is not connected".to_string(),
+                                is_error: true,
+                            }).await;
+                            continue;
+                        }
                         internal_task_id = internal_task_id.saturating_add(1);
                         let task_id = internal_task_id;
                         let tx = evt_tx.clone();
                         let refresh = internal_refresh_tx.clone();
+                        let host_uri = host_uri.clone();
                         let handle = tokio::spawn(async move {
                             run_compose_task(
                                 task_id,
+                                host_uri,
                                 project,
                                 working_dir,
                                 config_files,
@@ -737,7 +700,7 @@ async fn supervise_docker_connection(
         }
         if evt_tx
             .send(BackendEvent::DaemonError {
-                host: host_uri.clone(),
+                host: display_docker_host(&host_uri),
                 message: sanitize_untrusted_text(&format!("{message}; retrying Docker connection")),
             })
             .await
@@ -759,6 +722,14 @@ async fn supervise_docker_connection(
     }
 }
 
+fn docker_connection_error(error: bollard::errors::Error) -> String {
+    let mut reason: &dyn std::error::Error = &error;
+    while let Some(source) = reason.source() {
+        reason = source;
+    }
+    format!("Docker ping failed: {reason}")
+}
+
 async fn watch_docker_connection(
     host_uri: &str,
     refresh_rx: &mut mpsc::Receiver<()>,
@@ -769,7 +740,7 @@ async fn watch_docker_connection(
     let version = tokio::time::timeout(DOCKER_CONNECT_TIMEOUT, client.version())
         .await
         .map_err(|_| "Docker connection timed out".to_string())?
-        .map_err(|err| format!("Docker ping failed: {err}"))?
+        .map_err(docker_connection_error)?
         .version
         .unwrap_or_else(|| "unknown".to_string());
 
@@ -777,7 +748,7 @@ async fn watch_docker_connection(
     if docker_tx.send(Some(client.clone())).is_err()
         || evt_tx
             .send(BackendEvent::DaemonConnected {
-                host: host_uri.to_string(),
+                host: display_docker_host(host_uri),
                 version: sanitize_untrusted_text(&version),
             })
             .await
@@ -1435,6 +1406,7 @@ impl<R: AsyncRead + Unpin> ComposeOutput<R> {
 
 async fn run_compose_task(
     task_id: u64,
+    host_uri: String,
     project: String,
     working_dir: Option<String>,
     config_files: Option<String>,
@@ -1538,6 +1510,18 @@ async fn run_compose_task(
 
     // Never invoke sh -c: execute binary directly with explicit argv vector and null stdin.
     let mut cmd = Command::new("docker");
+    if let Err(message) = configure_docker_command(cmd.as_std_mut(), &host_uri) {
+        task.status = TaskStatus::Failed;
+        task.last_output = sanitize_untrusted_text(&message);
+        let _ = evt_tx.send(BackendEvent::TaskUpdated(task.clone())).await;
+        let _ = evt_tx
+            .send(BackendEvent::StatusNotice {
+                message: task.last_output,
+                is_error: true,
+            })
+            .await;
+        return;
+    }
     cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

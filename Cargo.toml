@@ -12,7 +12,7 @@ path = "src/main.rs"
 crossterm = "0.28.1"
 ratatui = { version = "0.29.0", default-features = false, features = ["crossterm"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util"] }
-bollard = "0.18"
+bollard = { version = "0.18", features = ["ssl"] }
 futures-util = "0.3"
 vt100 = "0.15"
 signal-hook = "0.3.18"
@@ -22,9 +22,14 @@ rustix = { version = "1.1.6", features = ["event", "fs", "stdio", "termios", "pr
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.145"
 toml = { version = "1.2.1", default-features = false, features = ["std", "parse"] }
+http = "1"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+rustls-pemfile = "2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["net"] }
+rcgen = "0.13"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 
 # Keep interactive `cargo run` responsive while retaining debug information
 # and assertions; unit tests retain the fast-to-compile unoptimized profile.

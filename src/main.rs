@@ -193,7 +193,7 @@ fn load_base_config(source: &ConfigSource) -> Result<(Option<PathBuf>, UserConfi
 fn merge_config(
     base: UserConfig,
     overrides: &CliOverrides,
-    include_env_host: bool,
+    env_host: Option<String>,
 ) -> (Options, Option<String>) {
     let options = Options {
         theme: overrides.theme.unwrap_or(base.options.theme),
@@ -202,13 +202,7 @@ fn merge_config(
     };
 
     // Host precedence (SECURITY.md Section 2): --host > DOCKER_HOST > config.toml > default socket.
-    let env_host = if include_env_host {
-        env::var("DOCKER_HOST")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-    } else {
-        None
-    };
+    let env_host = env_host.filter(|host| !host.trim().is_empty());
     let host = overrides.host.clone().or(env_host).or(base.host);
 
     (options, host)
@@ -375,7 +369,7 @@ fn main() -> ExitCode {
             };
 
             if save_config {
-                let (options, host) = merge_config(base_cfg, &overrides, false);
+                let (options, host) = merge_config(base_cfg, &overrides, None);
                 let Some(path) = config_path else {
                     eprintln!(
                         "donk: cannot determine config path (set XDG_CONFIG_HOME, HOME, or --config)"
@@ -397,7 +391,8 @@ fn main() -> ExitCode {
                     }
                 }
             } else {
-                let (options, host) = merge_config(base_cfg, &overrides, true);
+                let (options, host) =
+                    merge_config(base_cfg, &overrides, env::var("DOCKER_HOST").ok());
                 let no_config = config_source == ConfigSource::Disabled;
                 match run_tui(options, config_path, no_config, host) {
                     Ok(()) => ExitCode::SUCCESS,
@@ -482,5 +477,53 @@ mod tests {
         assert!(parse(&["--icons", "emoji"]).is_err());
         assert!(parse(&["--host", ""]).is_err());
         assert!(parse(&["--unknown"]).is_err());
+    }
+
+    #[test]
+    fn host_sources_preserve_cli_environment_and_config_precedence() {
+        for (cli, environment, configured, expected) in [
+            (
+                Some("https://selected:2376"),
+                Some("http://other:2375"),
+                Some("unix:///other.sock"),
+                Some("https://selected:2376"),
+            ),
+            (
+                None,
+                Some("https://environment:2376"),
+                Some("unix:///other.sock"),
+                Some("https://environment:2376"),
+            ),
+            (
+                None,
+                Some("  "),
+                Some("https://configured:2376"),
+                Some("https://configured:2376"),
+            ),
+            (
+                None,
+                None,
+                Some("https://configured:2376"),
+                Some("https://configured:2376"),
+            ),
+            (
+                None,
+                Some("https://environment:2376"),
+                None,
+                Some("https://environment:2376"),
+            ),
+            (None, None, None, None),
+        ] {
+            let overrides = CliOverrides {
+                host: cli.map(str::to_string),
+                ..CliOverrides::default()
+            };
+            let base = UserConfig {
+                host: configured.map(str::to_string),
+                ..UserConfig::default()
+            };
+            let (_, actual) = merge_config(base, &overrides, environment.map(str::to_string));
+            assert_eq!(actual.as_deref(), expected);
+        }
     }
 }

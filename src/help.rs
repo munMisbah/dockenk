@@ -238,7 +238,7 @@ USAGE:
 OPTIONS:
     -h, --help                          Print this help message and exit
     -V, --version                       Print version information and exit
-        --host <URI>                    Docker daemon URI (unix://, http://, https://)
+        --host <URI>                    Docker daemon URI (unix://, http://, https://, tcp://)
         --theme <dark|light|terminal>   Select color theme (default: dark)
         --colors <auto|truecolor|256|16|none>
                                         Select terminal color mode (alias: --color)
@@ -249,6 +249,13 @@ OPTIONS:
 
 CONFIG FILE:
     $XDG_CONFIG_HOME/dockenk/config.toml (or ~/.config/dockenk/config.toml)
+
+DOCKER CONNECTION:
+    Host priority: --host > DOCKER_HOST > config.toml host > local socket.
+    HTTPS always verifies TLS. TCP uses verified TLS when DOCKER_TLS_VERIFY
+    or DOCKER_TLS is nonempty; explicit HTTP remains unencrypted.
+    TLS files: ca.pem, cert.pem, key.pem in DOCKER_CERT_PATH, DOCKER_CONFIG,
+    or ~/.docker (in that order). SSH endpoints are not supported.
 
 KEY RUNTIME SHORTCUTS:
     F1 / ?              Open full interactive help overlay
