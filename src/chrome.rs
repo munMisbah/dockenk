@@ -552,6 +552,40 @@ pub fn appearance_modal_rect(area: Rect) -> Option<Rect> {
     Some(centered_rect(area, w, h))
 }
 
+/// Hit targets within a valid `appearance_modal_rect`, shared by rendering and input.
+pub struct AppearanceControls {
+    pub option_rows: [Rect; 3],
+    pub apply: Rect,
+    pub cancel: Rect,
+}
+
+impl AppearanceControls {
+    pub const APPLY_LABEL: &'static str = "[ Apply ]";
+    pub const CANCEL_LABEL: &'static str = "[ Cancel ]";
+}
+
+pub fn appearance_control_rects(modal: Rect) -> AppearanceControls {
+    let inside = inner(modal);
+    let option_rows = std::array::from_fn(|index| {
+        Rect::new(
+            inside.x + 1,
+            inside.y + 1 + index as u16 * 2,
+            inside.width.saturating_sub(2),
+            1,
+        )
+    });
+    let apply_width = AppearanceControls::APPLY_LABEL.len() as u16;
+    let cancel_width = AppearanceControls::CANCEL_LABEL.len() as u16;
+    let total_width = apply_width + 3 + cancel_width;
+    let x = inside.x + inside.width.saturating_sub(total_width) / 2;
+    let y = inside.bottom() - 1;
+    AppearanceControls {
+        option_rows,
+        apply: Rect::new(x, y, apply_width, 1),
+        cancel: Rect::new(x + apply_width + 3, y, cancel_width, 1),
+    }
+}
+
 pub fn input_modal_rect(area: Rect) -> Option<Rect> {
     let area = bounded(area);
     if area.width < 40 || area.height < 7 {

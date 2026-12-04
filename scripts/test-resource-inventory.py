@@ -2,14 +2,12 @@
 """Uji inventori read-only pada binary TUI di PTY Linux nyata dengan API Docker fixture lokal."""
 
 import argparse
-import codecs
 import fcntl
 import http.server
 import json
 import os
 import pathlib
 import pty
-import re
 import select
 import signal
 import struct
@@ -18,99 +16,7 @@ import termios
 import threading
 import time
 
-
-class Screen:
-    """Observe crossterm cursor/erase output, including incremental redraws."""
-    CSI = re.compile(r"\x1b\[([0-?]*)([ -/]*)([@-~])")
-
-    def __init__(self, rows, columns):
-        self.decoder = codecs.getincrementaldecoder("utf-8")()
-        self.pending = ""
-        self.row = self.column = 0
-        self.saved = (0, 0)
-        self.resize(rows, columns)
-
-    def resize(self, rows, columns):
-        self.rows, self.columns = rows, columns
-        old = getattr(self, "cells", [])
-        self.cells = [(old[row][:columns] + [" "] * columns)[:columns] if row < len(old) else [" "] * columns for row in range(rows)]
-        self.row = min(self.row, rows - 1)
-        self.column = min(self.column, columns - 1)
-        self.saved = (min(self.saved[0], rows - 1), min(self.saved[1], columns - 1))
-
-    def text(self):
-        return "\n".join("".join(row) for row in self.cells)
-
-    def feed(self, data):
-        data = self.pending + self.decoder.decode(data)
-        cursor = 0
-        while cursor < len(data):
-            if data[cursor] == "\x1b":
-                if len(data) - cursor < 2:
-                    break
-                if data[cursor + 1] == "[":
-                    match = self.CSI.match(data, cursor)
-                    if match is None:
-                        break
-                    parameters, _, command = match.groups()
-                    if command in "mhlqntc":
-                        cursor = match.end()
-                        continue
-                    values = [int(part or 0) for part in parameters.lstrip("?>=<").split(";")]
-                    amount = values[0] or 1
-                    if command in ("H", "f"):
-                        self.row = max(0, min(self.rows - 1, amount - 1))
-                        self.column = max(0, min(self.columns - 1, (values[1] if len(values) > 1 and values[1] else 1) - 1))
-                    elif command == "G":
-                        self.column = min(self.columns - 1, amount - 1)
-                    elif command == "d":
-                        self.row = min(self.rows - 1, amount - 1)
-                    elif command in ("A", "B", "E", "F"):
-                        self.row = min(self.rows - 1, max(0, self.row + (amount if command in ("B", "E") else -amount)))
-                        if command in ("E", "F"):
-                            self.column = 0
-                    elif command in ("C", "D"):
-                        self.column = min(self.columns - 1, max(0, self.column + (amount if command == "C" else -amount)))
-                    elif command == "J":
-                        for row in range(self.rows):
-                            for column in range(self.columns):
-                                if values[0] in (2, 3) or (values[0] == 0 and (row, column) >= (self.row, self.column)) or (values[0] == 1 and (row, column) <= (self.row, self.column)):
-                                    self.cells[row][column] = " "
-                    elif command == "K":
-                        for column in range(self.columns):
-                            if values[0] == 2 or (values[0] == 0 and column >= self.column) or (values[0] == 1 and column <= self.column):
-                                self.cells[self.row][column] = " "
-                    elif command == "s":
-                        self.saved = self.row, self.column
-                    elif command == "u":
-                        self.row, self.column = self.saved
-                    else:
-                        raise AssertionError(f"unsupported terminal output: {match.group()!r}")
-                    cursor = match.end()
-                    continue
-                if data[cursor + 1] in "78":
-                    if data[cursor + 1] == "7":
-                        self.saved = self.row, self.column
-                    else:
-                        self.row, self.column = self.saved
-                    cursor += 2
-                    continue
-                raise AssertionError(f"unexpected terminal escape: {data[cursor:cursor + 30]!r}")
-            character = data[cursor]
-            cursor += 1
-            if character == "\r":
-                self.column = 0
-            elif character == "\n":
-                self.row = min(self.rows - 1, self.row + 1)
-            elif character.isprintable():
-                self.cells[self.row][self.column] = character
-                self.column = min(self.columns - 1, self.column + 1)
-        self.pending = data[cursor:]
-
-
-def activate_terminal():
-    os.setsid()
-    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+from terminal_test_support import Screen, activate_terminal
 
 
 def main():

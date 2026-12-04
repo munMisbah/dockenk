@@ -151,15 +151,18 @@ Socket default adalah `unix:///var/run/docker.sock`; gunakan `DOCKENK_TEST_DOCKE
 [Pengujian lifecycle terminal](scripts/test-terminal.py) tidak memerlukan izin Docker: startup non-TTY, resize, keluar melalui `q` maupun `Ctrl+Q`, serta sinyal `SIGINT`/`SIGTERM`/`SIGHUP` harus memulihkan `termios`, alternate screen, mouse capture, bracketed paste, dan kursor.
 
 ```sh
-cargo build --locked --bin donk
-python3 scripts/test-terminal.py --binary target/debug/donk
-python3 scripts/test-exit-confirm.py --binary target/debug/donk
-python3 scripts/test-resource-inventory.py --binary target/debug/donk
+cargo build --locked --release --bin donk
+python3 scripts/test-terminal.py --binary target/release/donk
+python3 scripts/test-exit-confirm.py --binary target/release/donk
+python3 scripts/test-resource-inventory.py --binary target/release/donk
+python3 scripts/test-appearance.py --binary target/release/donk
 ```
 
 [Smoke konfirmasi keluar](scripts/test-exit-confirm.py) menjalankan binary pada PTY nyata dengan API Docker dan CLI Compose fixture lokal: heartbeat proses harus terus maju setelah Cancel, konfirmasi diblokir di layar kecil, dan hanya Quit eksplisit yang menghentikan child serta memulihkan terminal. Tidak memerlukan akses socket Docker; pengujian Docker/exec yang benar-benar memakai daemon tetap dijalankan terpisah di CI.
 
 [Smoke inventori global](scripts/test-resource-inventory.py) mengamati layar binary dalam PTY nyata dengan API fixture lokal: resource tanpa container, detail IPAM/path panjang, identitas saat rename/remove, konteks Help, error endpoint, partial warning, daftar kosong, dan guard resize. Seluruh request fixture harus GET; tidak memerlukan daemon. Integrasi resource dengan daemon nyata dijalankan terpisah di CI.
+
+[Smoke Appearance](scripts/test-appearance.py) memeriksa empat profil warna/ikon representatif melalui karakter dan SGR yang benar-benar dikirim ke PTY. Cakupan termasuk draft sebelum Apply, penyimpanan/restart, Cancel, klik mouse, `--no-config`, batas `40×10`, dan kegagalan simpan ke symlink/FIFO tanpa mengganti pengaturan aktif. Seluruh preferensi memakai direktori sementara; tidak memerlukan daemon Docker.
 
 
 Tes endpoint TLS memakai CA/client/server sementara serta API fixture lokal, tanpa memerlukan daemon Docker. Dua tes CLI tambahan membutuhkan binary `docker` dan plugin Compose, tetapi tidak mengakses socket Docker pengguna:

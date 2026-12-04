@@ -26,9 +26,9 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, AppearanceDraft, ConfirmDialog, DestructiveKind, Modal, TargetId};
 use crate::chrome::{
-    InspectorTab, LayoutMode, PaneId, appearance_modal_rect, compute_bento_geometry,
-    confirm_button_rects, confirm_modal_rect, floating_pty_modal_rect, help_modal_rect, inner,
-    input_modal_rect, scroll_rows,
+    AppearanceControls, InspectorTab, LayoutMode, PaneId, appearance_control_rects,
+    appearance_modal_rect, compute_bento_geometry, confirm_button_rects, confirm_modal_rect,
+    floating_pty_modal_rect, help_modal_rect, inner, input_modal_rect, scroll_rows,
 };
 use crate::compose::{ContainerSummary, ExplorerItem};
 use crate::docker::TaskStatus;
@@ -2243,7 +2243,7 @@ fn draw_tasks_pulling_card(frame: &mut Frame, area: Rect, app: &App) {
 
     if app.tasks.is_empty() {
         let msg = fit_str_with_ellipsis(
-            "(idle — press [p] to pull image)",
+            "(idle - press [p] to pull image)",
             rows_rect.width.saturating_sub(1) as usize,
             icons,
         );
@@ -3329,29 +3329,23 @@ fn draw_appearance_modal(frame: &mut Frame, area: Rect, draft: &AppearanceDraft,
         ("[C]olors ", color_label),
         ("[I]cons  ", icon_label),
     ];
+    let controls = appearance_control_rects(modal_rect);
 
     for (i, (label, val)) in rows.iter().enumerate() {
-        let y = inside.y + 1 + (i as u16) * 2;
-        if y >= inside.bottom().saturating_sub(2) {
-            break;
-        }
+        let row = controls.option_rows[i];
         let is_sel = draft.selected_row == i;
         let row_style = if is_sel { theme.focus_style() } else { base };
         if is_sel {
-            fill_rect(
-                buf,
-                Rect::new(inside.x + 1, y, inside.width.saturating_sub(2), 1),
-                row_style,
-            );
+            fill_rect(buf, row, row_style);
         }
         let marker = if is_sel { "> " } else { "  " };
         let line = format!("{marker}{label}  < {val} >");
         let fitted = fit_str_with_ellipsis(&line, inside.width.saturating_sub(2) as usize, icons);
         write_clipped(
             buf,
-            inside.x + 1,
-            y,
-            inside.width.saturating_sub(2) as usize,
+            row.x,
+            row.y,
+            usize::from(row.width),
             fitted.as_ref(),
             row_style,
         );
@@ -3376,9 +3370,8 @@ fn draw_appearance_modal(frame: &mut Frame, area: Rect, draft: &AppearanceDraft,
         );
     }
 
-    let btn_y = inside.bottom().saturating_sub(1);
-    let apply_label = "[ Apply ]";
-    let cancel_label = "[ Cancel ]";
+    let apply_label = AppearanceControls::APPLY_LABEL;
+    let cancel_label = AppearanceControls::CANCEL_LABEL;
     let buttons_focused = draft.selected_row >= 3;
     let apply_style = if buttons_focused && draft.focus_apply {
         theme.focus_style()
@@ -3391,14 +3384,19 @@ fn draw_appearance_modal(frame: &mut Frame, area: Rect, draft: &AppearanceDraft,
         Style::default().bg(theme.canvas).fg(theme.muted)
     };
 
-    let total_w = (apply_label.len() + 3 + cancel_label.len()) as u16;
-    let bx = inside.x + inside.width.saturating_sub(total_w) / 2;
-    write_clipped(buf, bx, btn_y, apply_label.len(), apply_label, apply_style);
     write_clipped(
         buf,
-        bx + apply_label.len() as u16 + 3,
-        btn_y,
-        cancel_label.len(),
+        controls.apply.x,
+        controls.apply.y,
+        usize::from(controls.apply.width),
+        apply_label,
+        apply_style,
+    );
+    write_clipped(
+        buf,
+        controls.cancel.x,
+        controls.cancel.y,
+        usize::from(controls.cancel.width),
         cancel_label,
         cancel_style,
     );

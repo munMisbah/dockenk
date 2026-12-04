@@ -16,8 +16,8 @@ use crate::{
     chrome::{
         BentoGeometry, BentoSplitRatios, InspectorTab, LayoutMode, MAX_BOTTOM_ROW_HEIGHT,
         MAX_LEFT_COL_WIDTH, MIN_BOTTOM_ROW_HEIGHT, MIN_LEFT_COL_WIDTH, PaneId,
-        appearance_modal_rect, compute_bento_geometry, confirm_button_rects, confirm_modal_rect,
-        floating_pty_modal_rect, inner, input_modal_rect,
+        appearance_control_rects, appearance_modal_rect, compute_bento_geometry,
+        confirm_button_rects, confirm_modal_rect, floating_pty_modal_rect, inner, input_modal_rect,
     },
     compose::{ComposeAction, ContainerSummary, ExplorerItem, group_containers},
     config::{self, UserConfig},
@@ -1182,6 +1182,10 @@ impl App {
                 }
                 return;
             }
+            Modal::Appearance(_) => {
+                self.handle_appearance_mouse(mouse);
+                return;
+            }
             Modal::ResourceDetail { .. } => {
                 self.handle_resource_detail_mouse(mouse);
                 return;
@@ -1717,66 +1721,101 @@ impl App {
         }
 
         if apply_now {
-            self.options = draft.options;
-            self.theme = Theme::new(self.options.theme, self.options.colors);
+            self.apply_appearance(draft);
+            return;
+        }
 
-            if self.no_config {
-                self.status_message = format!(
-                    "Applied appearance (session only): theme={} colors={} icons={}",
-                    self.options.theme.as_str(),
-                    self.options.colors.as_str(),
-                    self.options.icons.as_str()
-                );
-                self.status_is_error = false;
-                self.geometry_valid = false;
-                return;
+        self.modal = Modal::Appearance(draft);
+    }
+
+    fn handle_appearance_mouse(&mut self, mouse: MouseEvent) {
+        if !self.geometry_valid || mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return;
+        }
+        let Some(modal) = appearance_modal_rect(self.current_terminal_area()) else {
+            return;
+        };
+        let controls = appearance_control_rects(modal);
+        let position = (mouse.column, mouse.row).into();
+        let Modal::Appearance(mut draft) = std::mem::replace(&mut self.modal, Modal::None) else {
+            return;
+        };
+        if controls.apply.contains(position) {
+            self.apply_appearance(draft);
+            return;
+        }
+        if controls.cancel.contains(position) {
+            self.geometry_valid = false;
+            return;
+        }
+        if let Some(row) = controls
+            .option_rows
+            .iter()
+            .position(|rect| rect.contains(position))
+        {
+            draft.selected_row = row;
+            match row {
+                0 => draft.options.theme = draft.options.theme.next(),
+                1 => draft.options.colors = draft.options.colors.next(),
+                2 => draft.options.icons = draft.options.icons.next(),
+                _ => unreachable!(),
             }
+            self.geometry_valid = false;
+        }
+        self.modal = Modal::Appearance(draft);
+    }
 
-            let target_path = self
+    fn apply_appearance(&mut self, mut draft: AppearanceDraft) {
+        let status_message = if self.no_config {
+            format!(
+                "Applied appearance (session only): theme={} colors={} icons={}",
+                draft.options.theme.as_str(),
+                draft.options.colors.as_str(),
+                draft.options.icons.as_str()
+            )
+        } else {
+            let default_path = self
                 .config_path
-                .clone()
-                .or_else(config::default_config_path);
-            if let Some(path) = target_path {
+                .is_none()
+                .then(config::default_config_path)
+                .flatten();
+            if let Some(path) = self.config_path.as_deref().or(default_path.as_deref()) {
                 let cfg = UserConfig {
-                    options: self.options,
+                    options: draft.options,
                     host: if self.host_display == "unix:///var/run/docker.sock" {
                         None
                     } else {
                         Some(self.host_display.clone())
                     },
                 };
-                match config::save_atomic(&path, &cfg) {
-                    Ok(()) => {
-                        self.status_message = format!(
-                            "Saved appearance to {}",
-                            sanitize_untrusted_text(&path.display().to_string())
-                        );
-                        self.status_is_error = false;
-                        self.geometry_valid = false;
-                        return;
-                    }
-                    Err(err) => {
-                        draft.error = Some(sanitize_untrusted_text(&err));
-                        self.status_message = format!("Config save failed: {}", err);
-                        self.status_is_error = true;
-                        self.modal = Modal::Appearance(draft);
-                        return;
-                    }
+                if let Err(err) = config::save_atomic(path, &cfg) {
+                    let message = sanitize_untrusted_text(&err);
+                    self.status_message = format!("Config save failed: {message}");
+                    draft.error = Some(message);
+                    self.status_is_error = true;
+                    self.geometry_valid = false;
+                    self.modal = Modal::Appearance(draft);
+                    return;
                 }
+                format!(
+                    "Saved appearance to {}",
+                    sanitize_untrusted_text(&path.display().to_string())
+                )
             } else {
-                self.status_message = format!(
+                format!(
                     "Applied appearance (no config path): theme={} colors={} icons={}",
-                    self.options.theme.as_str(),
-                    self.options.colors.as_str(),
-                    self.options.icons.as_str()
-                );
-                self.status_is_error = false;
-                self.geometry_valid = false;
-                return;
+                    draft.options.theme.as_str(),
+                    draft.options.colors.as_str(),
+                    draft.options.icons.as_str()
+                )
             }
-        }
-
-        self.modal = Modal::Appearance(draft);
+        };
+        self.options = draft.options;
+        self.theme = Theme::new(self.options.theme, self.options.colors);
+        self.status_message = status_message;
+        self.status_is_error = false;
+        self.modal = Modal::None;
+        self.geometry_valid = false;
     }
 
     fn handle_pull_modal_key(&mut self, key: KeyEvent) {

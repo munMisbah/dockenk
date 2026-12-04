@@ -346,6 +346,7 @@ Menekan `Alt+P` dari kartu Bento mana pun membuka modal **Appearance** (minimum 
   3. **Icon Profile (`[I]cons`):** **`Nerd`** (default Dockenk) ⇄ `Unicode` ⇄ `ASCII`
 - Tombol aksi: **`[ Apply ]`** dan **`[ Cancel ]`**.
 - Mengubah pilihan dengan `Left`/`Right`, `Space`, atau mnemonic `t`/`c`/`i` hanya memperbarui draft di dalam dialog. Tampilan aplikasi baru berubah dan disimpan ke konfigurasi (`~/.config/dockenk/config.toml`) ketika pengguna menekan `Apply` (atau `Enter`/`a`). Jika dijalankan dengan `--no-config`, `Apply` mengubah tampilan untuk sesi runtime saat ini tanpa menulis disk. Menekan `Esc` atau `Cancel` membuang draft.
+- Mouse memakai geometri baris dan tombol yang sama dengan renderer: klik baris menggilir nilai berikutnya; klik `Apply` menerapkan draft, dan klik `Cancel` membuangnya. Setelah resize, hit target lama tidak berlaku sampai redraw. Pada mode persisten, kegagalan penyimpanan mempertahankan pengaturan aktif dan draft tetap terbuka dengan pesan error; pengguna dapat mencoba lagi atau membatalkan.
 
 ---
 

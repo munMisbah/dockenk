@@ -108,6 +108,9 @@ jobs:
       - name: Test global resource inventory in real PTY
         run: python3 scripts/test-resource-inventory.py --binary target/release/donk
 
+      - name: Test appearance persistence and terminal profiles in real PTYs
+        run: python3 scripts/test-appearance.py --binary target/release/donk
+
       - name: Package binary and metadata
         id: package
         run: |
