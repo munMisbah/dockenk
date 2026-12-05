@@ -6,9 +6,11 @@ use std::ops::Range;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
-use crate::theme::IconMode;
+use crate::{
+    text::{display_width, sanitize_ui_cow},
+    theme::IconMode,
+};
 
 /// Hard UTF-8 byte cap for single-line input fields (`/` log filter, `Ctrl+F`, Pull Image `p`).
 pub const MAX_FIELD_BYTES: usize = 4096;
@@ -34,7 +36,7 @@ impl Edit {
 /// Horizontal viewport slice computed by [`Field::visible_window`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldWindow {
-    /// Text slice visible inside the content region (excluding gutter indicators).
+    /// Safe display text visible inside the content region (excluding gutter indicators).
     pub visible_text: String,
     /// 0-based display column of the cursor relative to `visible_text`.
     pub cursor_col: u16,
@@ -60,6 +62,14 @@ impl FieldWindow {
             IconMode::Nerd | IconMode::Unicode => ("‹", "›"),
         }
     }
+}
+
+struct FieldViewport {
+    columns: Range<usize>,
+    total_width: usize,
+    cursor_col: u16,
+    gutter_width: u16,
+    selection_cols: Option<Range<u16>>,
 }
 
 /// Single-line grapheme-cluster-aware text input field.
@@ -443,64 +453,17 @@ impl Field {
             };
         }
 
-        let sel = self.selection();
-        let mut total_width = 0usize;
-        let mut cursor_col_abs = 0usize;
-        let mut cursor_found = self.cursor == 0;
-        let mut sel_start_abs = None;
-        let mut sel_end_abs = None;
-
-        for (byte_idx, grapheme) in self.text.grapheme_indices(true) {
-            if !cursor_found && byte_idx >= self.cursor {
-                cursor_col_abs = total_width;
-                cursor_found = true;
-            }
-            if let Some(ref r) = sel {
-                if sel_start_abs.is_none() && byte_idx >= r.start {
-                    sel_start_abs = Some(total_width);
-                }
-                if sel_end_abs.is_none() && byte_idx >= r.end {
-                    sel_end_abs = Some(total_width);
-                }
-            }
-            total_width += UnicodeWidthStr::width(grapheme);
-        }
-        if !cursor_found {
-            cursor_col_abs = total_width;
-        }
-        if let Some(ref r) = sel {
-            if sel_start_abs.is_none() && r.start <= self.text.len() {
-                sel_start_abs = Some(total_width);
-            }
-            if sel_end_abs.is_none() && r.end <= self.text.len() {
-                sel_end_abs = Some(total_width);
-            }
-        }
-
-        let window_start = |w: usize| -> usize {
-            if w == 0 {
-                return cursor_col_abs;
-            }
-            cursor_col_abs
-                .saturating_sub(w / 2)
-                .min((total_width + 1).saturating_sub(w))
-        };
-
-        let full_width = usize::from(width);
-        let full_start = window_start(full_width);
-        let has_overflow = width >= 3 && (full_start > 0 || total_width > full_start + full_width);
-        let gutter = usize::from(has_overflow);
-        let content_width = full_width - 2 * gutter;
-        let win_start = window_start(content_width);
-        let win_end = win_start + content_width;
-
+        let viewport = self.viewport(width);
+        let win_start = viewport.columns.start;
+        let win_end = viewport.columns.end;
         let left_overflow = win_start > 0;
-        let right_overflow = total_width > win_end;
+        let right_overflow = viewport.total_width > win_end;
+        let has_overflow = viewport.gutter_width > 0;
 
         let mut visible_text = String::new();
         let mut cur_col = 0usize;
         for (_, grapheme) in self.text.grapheme_indices(true) {
-            let gw = UnicodeWidthStr::width(grapheme);
+            let gw = display_width(grapheme);
             let next_col = cur_col + gw;
             if next_col <= win_start {
                 cur_col = next_col;
@@ -510,7 +473,7 @@ impl Field {
                 break;
             }
             if cur_col >= win_start && next_col <= win_end {
-                visible_text.push_str(grapheme);
+                visible_text.push_str(sanitize_ui_cow(grapheme).as_ref());
             } else {
                 // Partially clipped wide grapheme at boundary: pad with space to preserve column grid.
                 let vis_start = cur_col.max(win_start);
@@ -522,23 +485,12 @@ impl Field {
             cur_col = next_col;
         }
 
-        let cursor_col = cursor_col_abs.saturating_sub(win_start).min(content_width) as u16;
-
-        let selection_cols = match (sel_start_abs, sel_end_abs) {
-            (Some(s), Some(e)) if s < e => {
-                let cs = s.max(win_start).min(win_end).saturating_sub(win_start) as u16;
-                let ce = e.max(win_start).min(win_end).saturating_sub(win_start) as u16;
-                (cs < ce).then_some(cs..ce)
-            }
-            _ => None,
-        };
-
         FieldWindow {
             visible_text,
-            cursor_col,
+            cursor_col: viewport.cursor_col,
             left_overflow,
             right_overflow,
-            gutter_width: gutter as u16,
+            gutter_width: viewport.gutter_width,
             left_indicator: if !has_overflow {
                 ""
             } else if left_overflow {
@@ -553,6 +505,96 @@ impl Field {
             } else {
                 " "
             },
+            selection_cols: viewport.selection_cols,
+        }
+    }
+
+    /// Places the cursor at the nearest grapheme boundary in the rendered field.
+    /// `column` includes overflow gutters; a zero-width viewport has no hit target.
+    pub fn move_to_column(&mut self, width: u16, column: u16, extend: bool) {
+        if width == 0 {
+            return;
+        }
+        let viewport = self.viewport(width);
+        let relative = usize::from(column.saturating_sub(viewport.gutter_width))
+            .min(viewport.columns.end - viewport.columns.start);
+        let target = viewport.columns.start + relative;
+        let mut display_column = 0;
+        let mut byte = self.text.len();
+        for (index, grapheme) in self.text.grapheme_indices(true) {
+            let grapheme_width = display_width(grapheme);
+            let next = display_column + grapheme_width;
+            if target < next {
+                byte = if (target - display_column) * 2 < grapheme_width {
+                    index
+                } else {
+                    index + grapheme.len()
+                };
+                break;
+            }
+            display_column = next;
+        }
+        self.move_to(byte, extend);
+    }
+
+    fn viewport(&self, width: u16) -> FieldViewport {
+        let sel = self.selection();
+        let mut total_width = 0usize;
+        let mut cursor_col_abs = 0usize;
+        let mut cursor_found = self.cursor == 0;
+        let mut sel_start_abs = None;
+        let mut sel_end_abs = None;
+        for (byte_idx, grapheme) in self.text.grapheme_indices(true) {
+            if !cursor_found && byte_idx >= self.cursor {
+                cursor_col_abs = total_width;
+                cursor_found = true;
+            }
+            if let Some(ref range) = sel {
+                if sel_start_abs.is_none() && byte_idx >= range.start {
+                    sel_start_abs = Some(total_width);
+                }
+                if sel_end_abs.is_none() && byte_idx >= range.end {
+                    sel_end_abs = Some(total_width);
+                }
+            }
+            total_width += display_width(grapheme);
+        }
+        if !cursor_found {
+            cursor_col_abs = total_width;
+        }
+        if let Some(ref range) = sel {
+            if sel_start_abs.is_none() && range.start <= self.text.len() {
+                sel_start_abs = Some(total_width);
+            }
+            if sel_end_abs.is_none() && range.end <= self.text.len() {
+                sel_end_abs = Some(total_width);
+            }
+        }
+        let window_start = |window_width: usize| {
+            cursor_col_abs
+                .saturating_sub(window_width / 2)
+                .min((total_width + 1).saturating_sub(window_width))
+        };
+        let full_width = usize::from(width);
+        let full_start = window_start(full_width);
+        let has_overflow = width >= 3 && (full_start > 0 || total_width > full_start + full_width);
+        let gutter = usize::from(has_overflow);
+        let content_width = full_width - 2 * gutter;
+        let start = window_start(content_width);
+        let end = start + content_width;
+        let selection_cols = match (sel_start_abs, sel_end_abs) {
+            (Some(s), Some(e)) if s < e => {
+                let left = s.max(start).min(end).saturating_sub(start) as u16;
+                let right = e.max(start).min(end).saturating_sub(start) as u16;
+                (left < right).then_some(left..right)
+            }
+            _ => None,
+        };
+        FieldViewport {
+            columns: start..end,
+            total_width,
+            cursor_col: cursor_col_abs.saturating_sub(start).min(content_width) as u16,
+            gutter_width: gutter as u16,
             selection_cols,
         }
     }
@@ -808,5 +850,60 @@ mod tests {
         assert_eq!(at_end.right_indicator, " ");
         assert_eq!(at_end.visible_text, "hij");
         assert_eq!(at_end.cursor_col, 3);
+    }
+
+    #[test]
+    fn click_columns_preserve_combining_wide_and_zwj_graphemes() {
+        for (column, expected) in [
+            (1, "a|e\u{301}界👩‍💻z"),
+            (2, "ae\u{301}|界👩‍💻z"),
+            (3, "ae\u{301}界|👩‍💻z"),
+            (5, "ae\u{301}界👩‍💻|z"),
+            (7, "ae\u{301}界👩‍💻z|"),
+        ] {
+            let mut field = Field::new("ae\u{301}界👩‍💻z");
+            field.move_to_column(40, column, false);
+            field.insert_str("|");
+            assert_eq!(field.text(), expected);
+        }
+    }
+
+    #[test]
+    fn click_columns_follow_overflow_and_shift_selection() {
+        let mut field = Field::new("abcdefghij");
+        field.move_to_column(6, 2, false);
+        field.insert_str("X");
+        assert_eq!(field.text(), "abcdefghXij");
+        field.set_text("alpine:old");
+        field.move_to_column(30, 7, false);
+        field.move_to_column(30, 10, true);
+        field.insert_str("3.23");
+        assert_eq!(field.text(), "alpine:3.23");
+    }
+
+    #[test]
+    fn control_representation_and_clicks_share_display_columns() {
+        let mut field = Field::new("a\x1bb");
+        let window = field.visible_window(20);
+        assert_eq!(window.visible_text, "a\\x1bb");
+        assert_eq!(window.cursor_col, 6);
+        field.move_to_column(20, 3, false);
+        field.insert_str("X");
+        assert_eq!(field.text(), "a\x1bXb");
+    }
+
+    #[test]
+    fn tiny_field_clicks_do_not_split_text_or_change_an_absent_viewport() {
+        let mut field = Field::new("界z");
+        field.move_to_column(0, 0, false);
+        assert_eq!(field.cursor_byte(), "界z".len());
+        field.move_home(false);
+        field.move_to_column(1, 0, false);
+        field.delete();
+        assert_eq!(field.text(), "z");
+        field.move_end(false);
+        field.move_to_column(2, 0, false);
+        field.insert_str("a");
+        assert_eq!(field.text(), "az");
     }
 }

@@ -156,6 +156,7 @@ python3 scripts/test-terminal.py --binary target/release/donk
 python3 scripts/test-exit-confirm.py --binary target/release/donk
 python3 scripts/test-resource-inventory.py --binary target/release/donk
 python3 scripts/test-appearance.py --binary target/release/donk
+python3 scripts/test-dialog-mouse.py --binary target/release/donk
 ```
 
 [Smoke konfirmasi keluar](scripts/test-exit-confirm.py) menjalankan binary pada PTY nyata dengan API Docker dan CLI Compose fixture lokal: heartbeat proses harus terus maju setelah Cancel, konfirmasi diblokir di layar kecil, dan hanya Quit eksplisit yang menghentikan child serta memulihkan terminal. Tidak memerlukan akses socket Docker; pengujian Docker/exec yang benar-benar memakai daemon tetap dijalankan terpisah di CI.
@@ -163,6 +164,8 @@ python3 scripts/test-appearance.py --binary target/release/donk
 [Smoke inventori global](scripts/test-resource-inventory.py) mengamati layar binary dalam PTY nyata dengan API fixture lokal: resource tanpa container, detail IPAM/path panjang, identitas saat rename/remove, konteks Help, error endpoint, partial warning, daftar kosong, dan guard resize. Seluruh request fixture harus GET; tidak memerlukan daemon. Integrasi resource dengan daemon nyata dijalankan terpisah di CI.
 
 [Smoke Appearance](scripts/test-appearance.py) memeriksa empat profil warna/ikon representatif melalui karakter dan SGR yang benar-benar dikirim ke PTY. Cakupan termasuk draft sebelum Apply, penyimpanan/restart, Cancel, klik mouse, `--no-config`, batas `40×10`, dan kegagalan simpan ke symlink/FIFO tanpa mengganti pengaturan aktif. Seluruh preferensi memakai direktori sementara; tidak memerlukan daemon Docker.
+
+[Smoke klik dialog](scripts/test-dialog-mouse.py) membuktikan pemilihan/Run/Close Compose, konfirmasi Down tanpa `-v` otomatis, Pull/Cancel, kursor UTF-8 dan input overflow, seleksi Shift-click, serta guard ukuran minimum. API Docker dan executable Compose memakai fixture lokal terisolasi, bukan daemon atau stack pengguna.
 
 
 Tes endpoint TLS memakai CA/client/server sementara serta API fixture lokal, tanpa memerlukan daemon Docker. Dua tes CLI tambahan membutuhkan binary `docker` dan plugin Compose, tetapi tidak mengakses socket Docker pengguna:

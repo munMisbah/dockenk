@@ -56,6 +56,19 @@ pub enum ComposeAction {
 }
 
 impl ComposeAction {
+    pub const MENU: [(Self, &'static str); 5] = [
+        (Self::Up, "Start / recreate Compose stack in detached mode"),
+        (Self::Restart, "Restart all services in this Compose stack"),
+        (Self::Pull, "Pull latest images for all stack services"),
+        (Self::Build, "Build or rebuild stack service images"),
+        (
+            Self::Down {
+                remove_volumes: false,
+            },
+            "Stop & remove stack (confirm; press [v] for -v)",
+        ),
+    ];
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Up => "up -d",

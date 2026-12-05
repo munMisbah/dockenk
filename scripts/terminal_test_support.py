@@ -178,9 +178,9 @@ class TerminalApp:
                 return line.index(text), row
         raise AssertionError(f"Missing click target {text!r}\n{self.screen.text()}")
 
-    def click(self, column, row):
+    def click(self, column, row, modifiers=0):
         x, y = column + 1, row + 1
-        self.send(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode())
+        self.send(f"\x1b[<{modifiers};{x};{y}M\x1b[<{modifiers};{x};{y}m".encode())
 
     def click_text(self, text):
         self.click(*self.locate(text))

@@ -12,5 +12,6 @@ pub mod resources;
 pub mod scrollbar;
 pub mod stats;
 pub mod terminal;
+mod text;
 pub mod theme;
 pub mod ui;

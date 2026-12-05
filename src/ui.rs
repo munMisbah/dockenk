@@ -10,7 +10,6 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::fmt::Write as _;
 
 use ratatui::{
     Frame,
@@ -26,11 +25,12 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, AppearanceDraft, ConfirmDialog, DestructiveKind, Modal, TargetId};
 use crate::chrome::{
-    AppearanceControls, InspectorTab, LayoutMode, PaneId, appearance_control_rects,
-    appearance_modal_rect, compute_bento_geometry, confirm_button_rects, confirm_modal_rect,
-    floating_pty_modal_rect, help_modal_rect, inner, input_modal_rect, scroll_rows,
+    AppearanceControls, ComposeMenuGeometry, InspectorTab, LayoutMode, PaneId, PullImageGeometry,
+    appearance_control_rects, appearance_modal_rect, compose_menu_geometry, compute_bento_geometry,
+    confirm_button_rects, confirm_modal_rect, floating_pty_modal_rect, help_modal_rect, inner,
+    pull_image_geometry, scroll_rows,
 };
-use crate::compose::{ContainerSummary, ExplorerItem};
+use crate::compose::{ComposeAction, ContainerSummary, ExplorerItem};
 use crate::docker::TaskStatus;
 use crate::field::Field;
 use crate::help::help_sections;
@@ -38,6 +38,7 @@ use crate::logs::{LogSeverity, SanitizedLogLine};
 use crate::pty::PtySessionState;
 use crate::scrollbar;
 use crate::stats::{format_bytes, format_rate};
+use crate::text::sanitize_ui_cow;
 use crate::theme::{
     self, ChromeIcon, ColorMode, IconMode, ImageCategory, SyntaxToken, Theme, ThemeKind,
 };
@@ -55,14 +56,6 @@ const ASCII_BORDER: border::Set = border::Set {
     horizontal_top: "-",
     horizontal_bottom: "-",
 };
-
-const COMPOSE_MENU_ITEMS: &[(&str, &str)] = &[
-    ("up -d", "Start / recreate Compose stack in detached mode"),
-    ("restart", "Restart all services in this Compose stack"),
-    ("pull", "Pull latest images for all stack services"),
-    ("build", "Build or rebuild stack service images"),
-    ("down", "Stop & remove stack (confirm; press [v] for -v)"),
-];
 
 /// Pure renderer for the entire Dockenk frame.
 ///
@@ -125,49 +118,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 // ---------------------------------------------------------------------------
 // Sanitization, truncation, and clipped buffer primitives
 // ---------------------------------------------------------------------------
-
-fn is_bidi_or_invisible_format(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{061C}'
-            | '\u{200B}'
-            | '\u{200E}'
-            | '\u{200F}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{FEFF}'
-    )
-}
-
-fn sanitize_ui_cow(input: &str) -> Cow<'_, str> {
-    if !input
-        .chars()
-        .any(|c| c.is_control() || is_bidi_or_invisible_format(c))
-    {
-        return Cow::Borrowed(input);
-    }
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '\t' => out.push_str("  "),
-            '\0' => out.push_str("\\0"),
-            '\x1b' => out.push_str("\\x1b"),
-            '\r' => out.push_str("\\r"),
-            '\n' => out.push_str("\\n"),
-            c if c.is_ascii_control() => {
-                let _ = write!(out, "\\x{:02x}", c as u32);
-            }
-            c if is_bidi_or_invisible_format(c) || c.is_control() => {
-                let _ = write!(out, "\\u{{{:04x}}}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    Cow::Owned(out)
-}
 
 fn ellipsis_for_mode(icons: IconMode) -> (&'static str, usize) {
     match icons {
@@ -3102,10 +3052,17 @@ fn draw_pull_image_modal(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let icons = app.options.icons;
 
-    let Some(modal_rect) = input_modal_rect(area) else {
-        draw_small_modal_notice(frame, area, "Resize terminal or press Esc", theme, icons);
+    let Some(geometry) = pull_image_geometry(area) else {
+        draw_small_modal_notice(
+            frame,
+            area,
+            "Resize terminal (min 40x7) or Esc",
+            theme,
+            icons,
+        );
         return;
     };
+    let modal_rect = geometry.modal;
 
     frame.render_widget(Clear, modal_rect);
     let accent_bold = Style::default()
@@ -3137,7 +3094,7 @@ fn draw_pull_image_modal(frame: &mut Frame, area: Rect, app: &App) {
     let buf = frame.buffer_mut();
     fill_rect(buf, inside, Style::default().bg(theme.canvas).fg(theme.fg));
 
-    let prompt = "Image reference (e.g. postgres:17-alpine):";
+    let prompt = "Image reference:";
     write_clipped(
         buf,
         inside.x + 1,
@@ -3147,26 +3104,23 @@ fn draw_pull_image_modal(frame: &mut Frame, area: Rect, app: &App) {
         Style::default().bg(theme.canvas).fg(theme.muted),
     );
 
-    if inside.height >= 3 {
-        let field_rect = Rect::new(
-            inside.x + 1,
-            inside.y + 2,
-            inside.width.saturating_sub(2),
-            1,
-        );
-        render_field_inline(buf, field_rect, &app.pull_field, true, theme, icons);
-    }
-
-    if inside.height >= 5 {
-        write_clipped(
-            buf,
-            inside.x + 1,
-            inside.bottom() - 1,
-            inside.width.saturating_sub(2) as usize,
-            "[Enter] Start Pull  ·  [Esc] Cancel",
-            Style::default().bg(theme.canvas).fg(theme.muted),
-        );
-    }
+    render_field_inline(buf, geometry.field, &app.pull_field, true, theme, icons);
+    write_clipped(
+        buf,
+        geometry.pull.x,
+        geometry.pull.y,
+        usize::from(geometry.pull.width),
+        PullImageGeometry::PULL_LABEL,
+        accent_bold,
+    );
+    write_clipped(
+        buf,
+        geometry.cancel.x,
+        geometry.cancel.y,
+        usize::from(geometry.cancel.width),
+        PullImageGeometry::CANCEL_LABEL,
+        Style::default().bg(theme.canvas).fg(theme.muted),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -3183,10 +3137,17 @@ fn draw_compose_menu_modal(
     let theme = &app.theme;
     let icons = app.options.icons;
 
-    let Some(modal_rect) = appearance_modal_rect(area) else {
-        draw_small_modal_notice(frame, area, "Resize terminal or press Esc", theme, icons);
+    let Some(geometry) = compose_menu_geometry(area, ComposeAction::MENU.len()) else {
+        draw_small_modal_notice(
+            frame,
+            area,
+            "Resize terminal (min 40x10) or Esc",
+            theme,
+            icons,
+        );
         return;
     };
+    let modal_rect = geometry.modal;
 
     frame.render_widget(Clear, modal_rect);
     let accent_bold = Style::default()
@@ -3220,21 +3181,23 @@ fn draw_compose_menu_modal(
     let base = Style::default().bg(theme.canvas).fg(theme.fg);
     fill_rect(buf, inside, base);
 
-    for (idx, (cmd, desc)) in COMPOSE_MENU_ITEMS.iter().enumerate() {
-        let y = inside.y + idx as u16;
-        if y >= inside.bottom().saturating_sub(1) {
-            break;
-        }
+    for (idx, (action, desc)) in ComposeAction::MENU.iter().enumerate() {
+        let y = geometry.rows.y + idx as u16;
+        let cmd = action.label();
         let is_sel = idx == selected;
         let row_style = if is_sel { theme.focus_style() } else { base };
         if is_sel {
-            fill_rect(buf, Rect::new(inside.x, y, inside.width, 1), row_style);
+            fill_rect(
+                buf,
+                Rect::new(geometry.rows.x, y, geometry.rows.width, 1),
+                row_style,
+            );
         }
 
         let marker = if is_sel { "> " } else { "  " };
         let line = format!("{marker}{cmd:<8}  {desc}");
         let fitted = fit_str_with_ellipsis(&line, inside.width.saturating_sub(1) as usize, icons);
-        let style = if !is_sel && *cmd == "down" {
+        let style = if !is_sel && matches!(action, ComposeAction::Down { .. }) {
             Style::default().bg(theme.canvas).fg(theme.error)
         } else {
             row_style
@@ -3251,10 +3214,18 @@ fn draw_compose_menu_modal(
 
     write_clipped(
         buf,
-        inside.x + 1,
-        inside.bottom() - 1,
-        inside.width.saturating_sub(2) as usize,
-        "[Up/Down] Select · [Enter] Run · [Esc] Close",
+        geometry.run.x,
+        geometry.run.y,
+        usize::from(geometry.run.width),
+        ComposeMenuGeometry::RUN_LABEL,
+        accent_bold,
+    );
+    write_clipped(
+        buf,
+        geometry.close.x,
+        geometry.close.y,
+        usize::from(geometry.close.width),
+        ComposeMenuGeometry::CLOSE_LABEL,
         Style::default().bg(theme.canvas).fg(theme.muted),
     );
 }

@@ -16,8 +16,9 @@ use crate::{
     chrome::{
         BentoGeometry, BentoSplitRatios, InspectorTab, LayoutMode, MAX_BOTTOM_ROW_HEIGHT,
         MAX_LEFT_COL_WIDTH, MIN_BOTTOM_ROW_HEIGHT, MIN_LEFT_COL_WIDTH, PaneId,
-        appearance_control_rects, appearance_modal_rect, compute_bento_geometry,
-        confirm_button_rects, confirm_modal_rect, floating_pty_modal_rect, inner, input_modal_rect,
+        appearance_control_rects, appearance_modal_rect, compose_menu_geometry,
+        compute_bento_geometry, confirm_button_rects, confirm_modal_rect, floating_pty_modal_rect,
+        inner, pull_image_geometry,
     },
     compose::{ComposeAction, ContainerSummary, ExplorerItem, group_containers},
     config::{self, UserConfig},
@@ -908,6 +909,33 @@ impl App {
             Modal::None => {}
         }
 
+        // Modal entry points do not depend on the dashboard viewport.
+        if !self.filter_editing {
+            if key.code == KeyCode::F(1)
+                || (key.code == KeyCode::Char('?')
+                    && !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT))
+            {
+                self.open_help(None);
+                return;
+            }
+            if key.modifiers.contains(KeyModifiers::ALT)
+                && matches!(key.code, KeyCode::Char('p') | KeyCode::Char('P'))
+            {
+                self.modal = Modal::Appearance(AppearanceDraft::from_options(self.options));
+                self.geometry_valid = false;
+                return;
+            }
+            if key.code == KeyCode::Char('p')
+                && !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT)
+            {
+                self.modal = Modal::PullImage;
+                self.geometry_valid = false;
+                return;
+            }
+        }
+
         // Guard extreme small screens: only allow quit or Esc.
         if self.is_screen_too_small() {
             if is_ctrl_char(key, 'q') {
@@ -928,21 +956,6 @@ impl App {
         // Global shortcuts (DESIGN.md Section 7.1)
         if is_ctrl_char(key, 'q') || (key.code == KeyCode::Char('q') && key.modifiers.is_empty()) {
             self.request_quit();
-            return;
-        }
-        if key.code == KeyCode::F(1)
-            || (key.code == KeyCode::Char('?')
-                && !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT))
-        {
-            self.open_help(None);
-            return;
-        }
-        if key.modifiers.contains(KeyModifiers::ALT)
-            && matches!(key.code, KeyCode::Char('p') | KeyCode::Char('P'))
-        {
-            self.modal = Modal::Appearance(AppearanceDraft::from_options(self.options));
-            self.geometry_valid = false;
             return;
         }
         if key.code == KeyCode::F(5) {
@@ -1038,7 +1051,7 @@ impl App {
             return;
         }
 
-        // Plain (non-Ctrl, non-Alt) global shortcuts: 1..6, z, p, P, b
+        // Plain (non-Ctrl, non-Alt) dashboard shortcuts: 1..6, z, P, b.
         if !key.modifiers.contains(KeyModifiers::CONTROL)
             && !key.modifiers.contains(KeyModifiers::ALT)
         {
@@ -1066,11 +1079,6 @@ impl App {
                         );
                     }
                     self.status_is_error = false;
-                    self.geometry_valid = false;
-                    return;
-                }
-                KeyCode::Char('p') => {
-                    self.modal = Modal::PullImage;
                     self.geometry_valid = false;
                     return;
                 }
@@ -1182,6 +1190,14 @@ impl App {
                 }
                 return;
             }
+            Modal::PullImage => {
+                self.handle_pull_modal_mouse(mouse);
+                return;
+            }
+            Modal::ComposeMenu { .. } => {
+                self.handle_compose_menu_mouse(mouse);
+                return;
+            }
             Modal::Appearance(_) => {
                 self.handle_appearance_mouse(mouse);
                 return;
@@ -1191,7 +1207,6 @@ impl App {
                 return;
             }
             Modal::None => {}
-            _ => return,
         }
 
         // Release active divider drag even if geometry invalidated mid-drag.
@@ -1828,42 +1843,74 @@ impl App {
             self.open_help(Some(Modal::PullImage));
             return;
         }
-        if input_modal_rect(self.current_terminal_area()).is_none() {
+        if pull_image_geometry(self.current_terminal_area()).is_none() {
             return;
         }
 
         if key.code == KeyCode::Enter {
-            let reference = self.pull_field.text().trim().to_string();
-            if reference.is_empty() {
-                self.status_message = "Image reference cannot be empty".to_string();
-                self.status_is_error = true;
-                return;
-            }
-            let task_id = self.alloc_task_id();
-            let safe_ref = sanitize_untrusted_text(&reference);
-            self.tasks.insert(
-                0,
-                BackgroundTask {
-                    id: task_id,
-                    kind: TaskKind::ImagePull,
-                    title: format!("Pull {safe_ref}"),
-                    status: TaskStatus::Running,
-                    progress_percent: Some(0),
-                    layers: Vec::new(),
-                    last_output: "Queued pull request...".to_string(),
-                },
-            );
-            self.task_selected = 0;
-            self.send_cmd(BackendCommand::PullImage { reference, task_id });
-            self.pull_field.clear();
-            self.modal = Modal::None;
-            self.geometry_valid = false;
-            self.status_message = format!("Pulling image '{safe_ref}'...");
-            self.status_is_error = false;
+            self.submit_pull_image();
             return;
         }
 
         handle_field_key(&mut self.pull_field, key);
+    }
+
+    fn handle_pull_modal_mouse(&mut self, mouse: MouseEvent) {
+        if !self.geometry_valid || mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return;
+        }
+        let Some(geometry) = pull_image_geometry(self.current_terminal_area()) else {
+            return;
+        };
+        let position = (mouse.column, mouse.row).into();
+        if geometry.cancel.contains(position) {
+            self.modal = Modal::None;
+            self.geometry_valid = false;
+        } else if geometry.pull.contains(position) {
+            self.submit_pull_image();
+        } else if geometry.field.contains(position) {
+            self.pull_field.move_to_column(
+                geometry.field.width,
+                mouse.column - geometry.field.x,
+                mouse.modifiers.contains(KeyModifiers::SHIFT),
+            );
+            self.geometry_valid = false;
+        }
+    }
+
+    fn submit_pull_image(&mut self) {
+        let reference = self.pull_field.text().trim().to_owned();
+        if reference.is_empty() {
+            self.status_message = "Image reference cannot be empty".to_string();
+            self.status_is_error = true;
+            return;
+        }
+        let task_id = self.alloc_task_id();
+        if !self.send_cmd(BackendCommand::PullImage { reference, task_id }) {
+            self.status_message =
+                "Cannot queue pull: Docker command queue is full or disconnected".to_string();
+            self.status_is_error = true;
+            return;
+        }
+        let safe_ref = sanitize_untrusted_text(self.pull_field.text().trim());
+        self.tasks.insert(
+            0,
+            BackgroundTask {
+                id: task_id,
+                kind: TaskKind::ImagePull,
+                title: format!("Pull {safe_ref}"),
+                status: TaskStatus::Running,
+                progress_percent: Some(0),
+                layers: Vec::new(),
+                last_output: "Queued pull request...".to_string(),
+            },
+        );
+        self.task_selected = 0;
+        self.pull_field.clear();
+        self.modal = Modal::None;
+        self.geometry_valid = false;
+        self.status_message = format!("Pulling image '{safe_ref}'...");
+        self.status_is_error = false;
     }
 
     fn handle_compose_menu_key(&mut self, key: KeyEvent) {
@@ -1878,80 +1925,81 @@ impl App {
             return;
         }
 
+        if compose_menu_geometry(self.current_terminal_area(), ComposeAction::MENU.len()).is_none()
+        {
+            return;
+        }
+        if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
+            self.run_compose_menu_selection();
+            return;
+        }
+        if let Modal::ComposeMenu { selected, .. } = &mut self.modal {
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    *selected =
+                        (*selected + ComposeAction::MENU.len() - 1) % ComposeAction::MENU.len();
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *selected = (*selected + 1) % ComposeAction::MENU.len();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn handle_compose_menu_mouse(&mut self, mouse: MouseEvent) {
+        if !self.geometry_valid || mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return;
+        }
+        let Some(geometry) =
+            compose_menu_geometry(self.current_terminal_area(), ComposeAction::MENU.len())
+        else {
+            return;
+        };
+        let position = (mouse.column, mouse.row).into();
+        if geometry.close.contains(position) {
+            self.modal = Modal::None;
+            self.geometry_valid = false;
+        } else if geometry.run.contains(position) {
+            self.run_compose_menu_selection();
+        } else if geometry.rows.contains(position)
+            && let Modal::ComposeMenu { selected, .. } = &mut self.modal
+        {
+            *selected = usize::from(mouse.row - geometry.rows.y);
+            self.geometry_valid = false;
+        }
+    }
+
+    fn run_compose_menu_selection(&mut self) {
         let Modal::ComposeMenu {
             project,
             working_dir,
             config_files,
-            mut selected,
+            selected,
         } = std::mem::replace(&mut self.modal, Modal::None)
         else {
             return;
         };
-
-        const COMPOSE_MENU_LEN: usize = 5;
-        match key.code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                selected = if selected == 0 {
-                    COMPOSE_MENU_LEN - 1
-                } else {
-                    selected - 1
-                };
-                self.modal = Modal::ComposeMenu {
-                    project,
-                    working_dir,
-                    config_files,
-                    selected,
-                };
+        self.geometry_valid = false;
+        match ComposeAction::MENU[selected].0 {
+            ComposeAction::Down { .. } => {
+                let safe_proj = sanitize_untrusted_text(&project);
+                self.modal = Modal::ConfirmDestructive(ConfirmDialog::new(
+                    "Confirm Compose Down",
+                    format!(
+                        "Stop and remove containers & networks for compose project '{safe_proj}'? Press [v] to toggle volume removal (-v, off by default)."
+                    ),
+                    TargetId::ComposeProject {
+                        project,
+                        working_dir,
+                        config_files,
+                    },
+                    DestructiveKind::ComposeDown {
+                        remove_volumes: false,
+                    },
+                ));
             }
-            KeyCode::Down | KeyCode::Char('j') => {
-                selected = (selected + 1) % COMPOSE_MENU_LEN;
-                self.modal = Modal::ComposeMenu {
-                    project,
-                    working_dir,
-                    config_files,
-                    selected,
-                };
-            }
-            KeyCode::Enter | KeyCode::Char(' ') => {
-                self.geometry_valid = false;
-                match selected {
-                    0..=3 => {
-                        let action = match selected {
-                            0 => ComposeAction::Up,
-                            1 => ComposeAction::Restart,
-                            2 => ComposeAction::Pull,
-                            _ => ComposeAction::Build,
-                        };
-                        self.queue_compose(project, working_dir, config_files, action);
-                    }
-                    _ => {
-                        // Compose Down is destructive -> gate via ConfirmDialog (Cancel focused!).
-                        let safe_proj = sanitize_untrusted_text(&project);
-                        self.modal = Modal::ConfirmDestructive(ConfirmDialog::new(
-                            "Confirm Compose Down",
-                            format!(
-                                "Stop and remove containers & networks for compose project '{safe_proj}'? Press [v] to toggle volume removal (-v, off by default)."
-                            ),
-                            TargetId::ComposeProject {
-                                project,
-                                working_dir,
-                                config_files,
-                            },
-                            DestructiveKind::ComposeDown {
-                                remove_volumes: false,
-                            },
-                        ));
-                    }
-                }
-            }
-            _ => {
-                self.modal = Modal::ComposeMenu {
-                    project,
-                    working_dir,
-                    config_files,
-                    selected,
-                };
-            }
+            action => self.queue_compose(project, working_dir, config_files, action),
         }
     }
 
@@ -3146,6 +3194,7 @@ mod tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use tokio::sync::mpsc;
+    mod dialog_mouse;
     mod quit;
     mod resources;
 

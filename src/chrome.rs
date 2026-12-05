@@ -523,7 +523,18 @@ pub fn confirm_button_rects(
     cancel_width: u16,
     confirm_width: u16,
 ) -> Option<(Rect, Rect)> {
-    let inside = inner(confirm_modal_rect(area)?);
+    centered_button_rects(
+        inner(confirm_modal_rect(area)?),
+        cancel_width,
+        confirm_width,
+    )
+}
+
+fn centered_button_rects(
+    inside: Rect,
+    cancel_width: u16,
+    confirm_width: u16,
+) -> Option<(Rect, Rect)> {
     let total = cancel_width.checked_add(3)?.checked_add(confirm_width)?;
     if total > inside.width {
         return None;
@@ -597,6 +608,66 @@ pub fn input_modal_rect(area: Rect) -> Option<Rect> {
         .min(area.width);
     let h = 7u16.min(area.height);
     Some(centered_rect(area, w, h))
+}
+
+pub struct PullImageGeometry {
+    pub modal: Rect,
+    pub field: Rect,
+    pub pull: Rect,
+    pub cancel: Rect,
+}
+
+impl PullImageGeometry {
+    pub const PULL_LABEL: &'static str = "[ Pull ]";
+    pub const CANCEL_LABEL: &'static str = "[ Cancel ]";
+}
+
+pub fn pull_image_geometry(area: Rect) -> Option<PullImageGeometry> {
+    let modal = input_modal_rect(area)?;
+    let inside = inner(modal);
+    let (pull, cancel) = centered_button_rects(
+        inside,
+        PullImageGeometry::PULL_LABEL.len() as u16,
+        PullImageGeometry::CANCEL_LABEL.len() as u16,
+    )?;
+    Some(PullImageGeometry {
+        modal,
+        field: Rect::new(inside.x + 1, inside.y + 2, inside.width - 2, 1),
+        pull,
+        cancel,
+    })
+}
+
+pub struct ComposeMenuGeometry {
+    pub modal: Rect,
+    pub rows: Rect,
+    pub run: Rect,
+    pub close: Rect,
+}
+
+impl ComposeMenuGeometry {
+    pub const RUN_LABEL: &'static str = "[ Run ]";
+    pub const CLOSE_LABEL: &'static str = "[ Close ]";
+}
+
+pub fn compose_menu_geometry(area: Rect, item_count: usize) -> Option<ComposeMenuGeometry> {
+    let modal = appearance_modal_rect(area)?;
+    let inside = inner(modal);
+    let rows = u16::try_from(item_count).ok()?;
+    if rows > inside.height.saturating_sub(2) {
+        return None;
+    }
+    let (run, close) = centered_button_rects(
+        inside,
+        ComposeMenuGeometry::RUN_LABEL.len() as u16,
+        ComposeMenuGeometry::CLOSE_LABEL.len() as u16,
+    )?;
+    Some(ComposeMenuGeometry {
+        modal,
+        rows: Rect::new(inside.x, inside.y, inside.width, rows),
+        run,
+        close,
+    })
 }
 
 pub fn help_modal_rect(area: Rect) -> Option<Rect> {
