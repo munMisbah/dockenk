@@ -108,6 +108,18 @@ print("Fixture Compose operation completed", flush=True)
             def do_POST(self):
                 fixture.requests.append(("POST", self.path))
                 url = urlsplit(self.path)
+                if url.path.endswith("/images/prune"):
+                    fixture.prunes.append("images")
+                    self.respond({"SpaceReclaimed": 1024})
+                    return
+                if url.path.endswith("/containers/prune"):
+                    fixture.prunes.append("containers")
+                    self.respond({"SpaceReclaimed": 0})
+                    return
+                if url.path.endswith("/networks/prune"):
+                    fixture.prunes.append("networks")
+                    self.respond({"SpaceReclaimed": 0})
+                    return
                 if not url.path.endswith("/images/create"):
                     self.send_error(405)
                     return
@@ -116,6 +128,7 @@ print("Fixture Compose operation completed", flush=True)
                 fixture.pulls.append(image + (":" + tag if tag else ""))
                 self.respond(b'{"status":"Pull complete","id":"owned-layer","progressDetail":{"current":1,"total":1}}\n', raw=True)
 
+        self.prunes = []
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
@@ -282,6 +295,34 @@ def mouse_parity(app):
     )
 
 
+def prune_menu(app, fixture):
+    app.send(b"P")
+    app.until(b"Prune (P)")
+    app.click_text("Networks")
+    app.wait_for(
+        lambda: any("> Networks" in line for line in app.screen.text().splitlines()),
+        "selected prune scope",
+    )
+    assert not fixture.prunes, "Selecting a prune scope executed it"
+    app.click_text("[ Run ]")
+    app.until(b"Prune Unused Networks")
+    app.send(b"\r")
+    closed(app, "Prune Unused Networks")
+    assert not fixture.prunes, "Default Enter executed the prune"
+    app.send(b"P")
+    app.until(b"Prune (P)")
+    app.send(b"\r")
+    app.until(b"Prune Images")
+    app.send(b"\t")
+    app.send(b"\r")
+    closed(app, "Prune Images")
+    app.wait_for(lambda: fixture.prunes == ["images"], "targeted prune request")
+    print(
+        "PASS prune: menu selection does not execute; default Enter cancels; explicit confirm prunes only Images",
+        flush=True,
+    )
+
+
 def minimum_sizes(app, fixture):
     open_compose(app)
     old_run = app.locate("[ Run ]")
@@ -335,8 +376,9 @@ def main():
                 compose_mouse(app, fixture)
                 pull_mouse(app, fixture)
                 mouse_parity(app)
+                prune_menu(app, fixture)
                 minimum_sizes(app, fixture)
-                assert all(method == "GET" or (method == "POST" and urlsplit(path).path.endswith("/images/create")) for method, path in fixture.requests), fixture.requests
+                assert all(method == "GET" or (method == "POST" and (urlsplit(path).path.endswith("/images/create") or urlsplit(path).path.endswith("/images/prune"))) for method, path in fixture.requests), fixture.requests
                 app.quit()
 
 

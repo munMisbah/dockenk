@@ -25,8 +25,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{
-    App, AppearanceDraft, ConfirmDialog, DestructiveKind, Modal, RenderHits, ScrollRail,
-    ScrollTarget, TargetId,
+    App, AppearanceDraft, ConfirmDialog, DestructiveKind, Modal, PruneAction, RenderHits,
+    ScrollRail, ScrollTarget, TargetId,
 };
 use crate::chrome::{
     AppearanceControls, ComposeMenuGeometry, InspectorTab, LayoutMode, PaneId, PullImageGeometry,
@@ -2673,6 +2673,11 @@ fn draw_helper_bar(frame: &mut Frame, area: Rect, app: &App, hits: &mut RenderHi
             ("[Enter]", "Run", None),
             ("[Esc]", "Close", Some(Esc)),
         ],
+        Modal::PruneMenu { .. } => &[
+            ("[Up/Down]", "Scope", None),
+            ("[Enter]", "Run", None),
+            ("[Esc]", "Close", Some(Esc)),
+        ],
         Modal::Help => &[
             ("[Up/Down/PgUp/PgDn]", "Scroll", None),
             ("[Esc/F1]", "Back", Some(Esc)),
@@ -2779,6 +2784,7 @@ fn draw_active_modal(frame: &mut Frame, area: Rect, app: &App) {
             project, selected, ..
         } => draw_compose_menu_modal(frame, area, project, *selected, app),
         Modal::Appearance(draft) => draw_appearance_modal(frame, area, draft, app),
+        Modal::PruneMenu { selected } => draw_prune_menu_modal(frame, area, *selected, app),
         Modal::Help => draw_help_modal(frame, area, app),
         Modal::ResourceDetail {
             target,
@@ -3076,7 +3082,19 @@ fn draw_confirm_modal(frame: &mut Frame, area: Rect, dialog: &ConfirmDialog, app
         TargetId::ComposeProject { project, .. } => {
             format!("Compose project: {}", sanitize_ui_cow(project))
         }
-        TargetId::SystemPrune => "Scope: unused/dangling Docker resources".to_string(),
+        TargetId::PruneScope(scope) => {
+            let mut parts: Vec<&str> = Vec::new();
+            if scope.images {
+                parts.push("images");
+            }
+            if scope.containers {
+                parts.push("stopped containers");
+            }
+            if scope.networks {
+                parts.push("networks");
+            }
+            format!("Scope: {}", parts.join(", "))
+        }
         TargetId::TaskCancel { task_id, title } => {
             format!("Task #{task_id}: {}", sanitize_ui_cow(title))
         }
@@ -3379,9 +3397,97 @@ fn draw_compose_menu_modal(
 }
 
 // ---------------------------------------------------------------------------
-// Modal 5: Appearance (`Alt+P`)
+// Modal: Targeted Prune (`P`)
 // ---------------------------------------------------------------------------
 
+fn draw_prune_menu_modal(frame: &mut Frame, area: Rect, selected: usize, app: &App) {
+    let theme = &app.theme;
+    let icons = app.options.icons;
+
+    let Some(geometry) = compose_menu_geometry(area, PruneAction::MENU.len()) else {
+        draw_small_modal_notice(
+            frame,
+            area,
+            "Resize terminal (min 40x10) or Esc",
+            theme,
+            icons,
+        );
+        return;
+    };
+    let modal_rect = geometry.modal;
+
+    frame.render_widget(Clear, modal_rect);
+    let accent_bold = Style::default()
+        .bg(theme.canvas)
+        .fg(theme.accent)
+        .add_modifier(Modifier::BOLD);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_set(border_set(icons))
+        .border_style(accent_bold)
+        .style(Style::default().bg(theme.canvas).fg(theme.fg))
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(theme::focus_marker(icons), accent_bold),
+            Span::raw(" "),
+            Span::styled("Prune (P)", accent_bold),
+            Span::raw(" "),
+        ]));
+    frame.render_widget(block, modal_rect);
+
+    let inside = inner(modal_rect);
+    if inside.is_empty() {
+        return;
+    }
+    let buf = frame.buffer_mut();
+    let base = Style::default().bg(theme.canvas).fg(theme.fg);
+    fill_rect(buf, inside, base);
+
+    for (idx, (_, label, desc)) in PruneAction::MENU.iter().enumerate() {
+        let y = geometry.rows.y + idx as u16;
+        let is_sel = idx == selected;
+        let row_style = if is_sel { theme.focus_style() } else { base };
+        if is_sel {
+            fill_rect(
+                buf,
+                Rect::new(geometry.rows.x, y, geometry.rows.width, 1),
+                row_style,
+            );
+        }
+        let marker = if is_sel { "> " } else { "  " };
+        let line = format!("{marker}{label:<12}  {desc}");
+        let fitted = fit_str_with_ellipsis(&line, inside.width.saturating_sub(1) as usize, icons);
+        write_clipped(
+            buf,
+            inside.x + 1,
+            y,
+            inside.width.saturating_sub(1) as usize,
+            fitted.as_ref(),
+            row_style,
+        );
+    }
+
+    write_clipped(
+        buf,
+        geometry.run.x,
+        geometry.run.y,
+        usize::from(geometry.run.width),
+        ComposeMenuGeometry::RUN_LABEL,
+        accent_bold,
+    );
+    write_clipped(
+        buf,
+        geometry.close.x,
+        geometry.close.y,
+        usize::from(geometry.close.width),
+        ComposeMenuGeometry::CLOSE_LABEL,
+        Style::default().bg(theme.canvas).fg(theme.muted),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Modal 5: Appearance (`Alt+P`)
+// ---------------------------------------------------------------------------
 fn draw_appearance_modal(frame: &mut Frame, area: Rect, draft: &AppearanceDraft, app: &App) {
     let theme = &app.theme;
     let icons = app.options.icons;

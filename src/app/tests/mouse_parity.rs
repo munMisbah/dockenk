@@ -253,3 +253,71 @@ fn scrolling_back_to_the_log_tail_resumes_follow() {
         "scrolling back to the bottom resumes follow"
     );
 }
+
+#[test]
+fn prune_menu_requires_confirmation_and_sends_only_the_chosen_scope() {
+    let (tx, mut rx) = mpsc::channel(8);
+    let mut app = App::new(Options::default(), None, true, None, Some(tx));
+
+    app.handle_key(key(KeyCode::Char('P')));
+    assert!(matches!(app.modal, Modal::PruneMenu { selected: 0 }));
+
+    app.handle_key(key(KeyCode::Char('4')));
+    app.handle_key(key(KeyCode::Enter));
+    match &app.modal {
+        Modal::ConfirmDestructive(dialog) => assert_eq!(
+            dialog.target,
+            TargetId::PruneScope(PruneScope {
+                images: true,
+                containers: true,
+                networks: true,
+            })
+        ),
+        other => panic!("expected confirmation, got {other:?}"),
+    }
+    // Default focus is Cancel: Enter must not dispatch.
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.modal, Modal::None);
+    assert!(rx.try_recv().is_err());
+
+    app.handle_key(key(KeyCode::Char('P')));
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Tab));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(BackendCommand::Prune {
+            images: true,
+            containers: false,
+            networks: false,
+        })
+    ));
+}
+
+#[test]
+fn prune_menu_mouse_selects_scope_and_run_opens_confirmation() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.handle_key(key(KeyCode::Char('P')));
+    draw(&mut app, 120, 36);
+    let geometry =
+        crate::chrome::compose_menu_geometry(DEFAULT_TERMINAL_AREA, PruneAction::MENU.len())
+            .unwrap();
+
+    click_at(&mut app, geometry.rows.x + 2, geometry.rows.y + 2);
+    assert!(
+        matches!(app.modal, Modal::PruneMenu { selected: 2 }),
+        "clicking the Networks row selects it without running"
+    );
+    click_at(&mut app, geometry.run.x, geometry.run.y);
+    match &app.modal {
+        Modal::ConfirmDestructive(dialog) => assert_eq!(
+            dialog.target,
+            TargetId::PruneScope(PruneScope {
+                images: false,
+                containers: false,
+                networks: true,
+            })
+        ),
+        other => panic!("expected confirmation, got {other:?}"),
+    }
+}

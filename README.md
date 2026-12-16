@@ -90,7 +90,7 @@ Shortcut satu karakter aktif saat kartu dashboard normal fokus; `q` tetap menjad
 | `Enter` / Klik Baris | Daftar global Networks/Volumes | Buka detail resource; `Esc` / `q` / klik `[Esc] Close` kembali; `F1` mempertahankan posisi detail |
 | `F5` / Klik `[F5]` | Inventori / Detail Resource | Refresh; panah kiri/kanan pada detail menggulir nilai/path panjang |
 | `p` | `Images` / Global | Buka dialog Pull Image baru dengan pelacakan progress per-layer di kartu `Tasks` |
-| `d` / `P` | `Explorer` / `Images` | Hapus item terpilih (`d`) atau jalankan prune resource tak terpakai (`P`) dengan dialog konfirmasi |
+| `d` / `P` | `Explorer` / `Images` | Hapus item terpilih (`d`) atau buka menu prune terarah `Images`/`Containers`/`Networks`/`System` (`P`) dengan dialog konfirmasi |
 | `Alt+P` | Global Dashboard | Buka dialog **Appearance** (tema `Dark`/`Light`/`Terminal`, mode warna, profil ikon) |
 | `F1` | Global | Buka modal bantuan lengkap (menangguhkan dialog aktif tanpa membatalkan state) |
 | `q` / `Ctrl+Q` | Global Dashboard | Keluar langsung tanpa PTY/Compose aktif; jika ada, dialog berfokus awal `Cancel` muncul sebelum cleanup |

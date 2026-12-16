@@ -166,7 +166,7 @@ const RESOURCES_TASKS_ITEMS: &[HelpItem] = &[
     },
     HelpItem {
         key: "P",
-        description: "Prune unused/dangling resources (confirmation dialog, default Cancel)",
+        description: "Targeted prune menu (Images / stopped Containers / Networks / System), confirmation defaults to Cancel",
     },
     HelpItem {
         key: "[ / ] or Alt+Left/Right (Networks & Mounts)",

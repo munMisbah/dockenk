@@ -161,7 +161,11 @@ pub enum BackendCommand {
         image_id: String,
         force: bool,
     },
-    PruneUnused,
+    Prune {
+        images: bool,
+        containers: bool,
+        networks: bool,
+    },
     CancelTask {
         task_id: u64,
     },
@@ -592,7 +596,11 @@ async fn run_docker_worker(
                             }
                         });
                     }
-                    BackendCommand::PruneUnused => {
+                    BackendCommand::Prune {
+                        images,
+                        containers,
+                        networks,
+                    } => {
                         let Some(client) = docker.clone() else {
                             let _ = evt_tx.send(BackendEvent::StatusNotice {
                                 message: "Docker daemon is not connected".to_string(),
@@ -603,7 +611,7 @@ async fn run_docker_worker(
                         let tx = evt_tx.clone();
                         let refresh = internal_refresh_tx.clone();
                         tokio::spawn(async move {
-                            run_prune_unused(&client, &tx).await;
+                            run_prune_selected(&client, images, containers, networks, &tx).await;
                             let _ = refresh.try_send(());
                         });
                     }
@@ -1893,33 +1901,52 @@ fn compute_layers_progress(layers: &[LayerProgress]) -> Option<u8> {
     Some(pct.min(100))
 }
 
-async fn run_prune_unused(client: &Docker, evt_tx: &mpsc::Sender<BackendEvent>) {
+async fn run_prune_selected(
+    client: &Docker,
+    images: bool,
+    containers: bool,
+    networks: bool,
+    evt_tx: &mpsc::Sender<BackendEvent>,
+) {
     let mut reclaimed: u64 = 0;
     let mut errors: Vec<String> = Vec::new();
+    let mut scopes: Vec<&str> = Vec::new();
 
-    match client.prune_containers::<String>(None).await {
-        Ok(res) => {
-            reclaimed = reclaimed.saturating_add(res.space_reclaimed.unwrap_or(0).max(0) as u64);
+    if containers {
+        scopes.push("containers");
+        match client.prune_containers::<String>(None).await {
+            Ok(res) => {
+                reclaimed =
+                    reclaimed.saturating_add(res.space_reclaimed.unwrap_or(0).max(0) as u64);
+            }
+            Err(err) => errors.push(format!("containers: {err}")),
         }
-        Err(err) => errors.push(format!("containers: {err}")),
     }
-    match client.prune_images::<String>(None).await {
-        Ok(res) => {
-            reclaimed = reclaimed.saturating_add(res.space_reclaimed.unwrap_or(0).max(0) as u64);
+    if images {
+        scopes.push("images");
+        match client.prune_images::<String>(None).await {
+            Ok(res) => {
+                reclaimed =
+                    reclaimed.saturating_add(res.space_reclaimed.unwrap_or(0).max(0) as u64);
+            }
+            Err(err) => errors.push(format!("images: {err}")),
         }
-        Err(err) => errors.push(format!("images: {err}")),
     }
-    if let Err(err) = client.prune_networks::<String>(None).await {
-        errors.push(format!("networks: {err}"));
+    if networks {
+        scopes.push("networks");
+        if let Err(err) = client.prune_networks::<String>(None).await {
+            errors.push(format!("networks: {err}"));
+        }
     }
 
+    let scope = scopes.join(", ");
     if errors.is_empty() {
         let _ = evt_tx
             .send(BackendEvent::StatusNotice {
-                message: format!(
-                    "Pruned unused resources (reclaimed {})",
+                message: sanitize_untrusted_text(&format!(
+                    "Pruned {scope} (reclaimed {})",
                     format_bytes(reclaimed)
-                ),
+                )),
                 is_error: false,
             })
             .await;
@@ -1927,7 +1954,7 @@ async fn run_prune_unused(client: &Docker, evt_tx: &mpsc::Sender<BackendEvent>) 
         let _ = evt_tx
             .send(BackendEvent::StatusNotice {
                 message: sanitize_untrusted_text(&format!(
-                    "Prune completed with errors (reclaimed {}): {}",
+                    "Prune {scope} completed with errors (reclaimed {}): {}",
                     format_bytes(reclaimed),
                     errors.join("; ")
                 )),

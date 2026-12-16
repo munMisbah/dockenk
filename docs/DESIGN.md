@@ -329,7 +329,7 @@ Mewarisi presisi scrollbar Notefart:
 ### 6.3 Dialog Konfirmasi Aksi Destruktif & Input Field
 
 1. **Guard Aksi Destruktif (Default Fokus `Cancel`):**
-   - Setiap aksi berisiko tinggi—meliputi **Remove Container (`d` / `Delete`)**, **Kill Container (`K`)**, **Remove Image (`d` di kartu Images)**, **Compose Down / Down `-v`**, dan **System / Image Prune (`P`)**—wajib membuka modal konfirmasi berbingkai `error` (`#FF9EAE`) atau `warning` (`#F2CC8F`).
+   - Setiap aksi berisiko tinggi—meliputi **Remove Container (`d` / `Delete`)**, **Kill Container (`K`)**, **Remove Image (`d` di kartu Images)**, **Compose Down / Down `-v`**, dan **Targeted Prune (`P`)**—wajib membuka modal konfirmasi berbingkai `error` (`#FF9EAE`) atau `warning` (`#F2CC8F`). Menu `Prune` hanya memilih scope; eksekusi tetap berada di dialog konfirmasi terpisah.
    - Dialog wajib menyebutkan operasi, nama/ID target yang telah disanitasi (dengan elisi tengah pada batas grapheme jika panjang), serta dampak (misal: *"Remove container 'postgres-main' (c8f92a1b)? Associated anonymous volumes will not be removed unless checked."*).
    - **Fokus tombol awal selalu berada pada `[ Cancel ]`**, bukan pada tombol destruktif `[ Remove ]` / `[ Prune ]`.
    - Navigasi tombol mendukung `Tab` / `Shift+Tab`, `Left` / `Right`, mnemonic (`y`/`n` atau `r`/`c`), `Enter` / `Space` pada tombol fokus, dan `Esc` untuk batal.
@@ -424,7 +424,7 @@ Seluruh shortcut lengkap di bawah ini dikelompokkan secara identik pada modal **
 | --- | --- |
 | `p` | Buka dialog **Pull Image** (input `repository:tag`, misal `postgres:17-alpine`, yang dieksekusi async dengan progress per-layer di Kartu 6) |
 | `d` / `Delete` (di Kartu 4) | **Remove Image** terpilih (dialog konfirmasi berfokus awal `Cancel`); hapus volume/network individual belum tersedia |
-| `P` (di Kartu 4 `Images` / Global) | **Prune Unused/Dangling Images & Resources** (membuka dialog konfirmasi dengan estimasi ruang reclaimable dan fokus awal `Cancel`) |
+| `P` (di Kartu 4 `Images` / Global) | **Targeted Prune** (`Images`, stopped `Containers`, `Networks`, `System`): memilih scope dulu, lalu dialog konfirmasi dengan estimasi reclaimable dan fokus awal `Cancel` |
 | `[` / `]` atau `Alt+Left/Right` (Kartu 5) | Ganti tab **Context** ⇄ **Networks** ⇄ **Volumes**; tab global read-only dan tidak bergantung pada container terpilih |
 | `Enter` / klik baris (daftar global Kartu 5) | Buka modal detail berdasarkan ID network/nama volume; `Esc`, `q`, atau klik `[Esc] Close` kembali |
 | `F5` / klik `[F5]` (inventori/detail) | Refresh data; cache tetap terlihat dengan penanda error/offline jika endpoint gagal |

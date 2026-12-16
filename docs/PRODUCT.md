@@ -92,7 +92,7 @@ Menggabungkan pemantauan log dan pemeriksaan konfigurasi mendalam dalam tiga tab
 - **Aksi Manajemen Image:**
   - **Pull Image Baru (`[p]`):** Membuka modal input nama image (`repository:tag`, default `:latest` jika tag dikosongkan) dan menjalankan pull asinkron per-layer di kartu `Tasks & Pulling`.
   - **Remove Image (`d` / `Delete`):** Menghapus image dengan dialog konfirmasi aman (menolak penghapusan paksa image yang sedang dipakai container berjalan tanpa konfirmasi eksplisit).
-  - **Prune Unused Images (`P`):** Membersihkan dangling/unused images dengan dialog konfirmasi dan laporan ruang disk yang berhasil dibebaskan.
+  - **Prune Terarah (`P`):** Membuka menu scope `Images`, `Containers` (stopped), `Networks`, atau `System`; setiap pilihan memakai dialog konfirmasi dengan estimasi ruang reclaimable dan laporan hasil prune.
 
 ### 2.5 Kartu `[5]` Networks & Mounts (Topology & Storage Context)
 

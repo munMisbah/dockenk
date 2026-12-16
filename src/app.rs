@@ -43,6 +43,82 @@ const STATS_HISTORY_LIMIT: usize = 60;
 const MAX_PTY_SESSIONS: usize = 4;
 const DEFAULT_TERMINAL_AREA: Rect = Rect::new(0, 0, 120, 36);
 
+/// What a targeted prune is allowed to remove. Volumes are never included.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PruneScope {
+    pub images: bool,
+    pub containers: bool,
+    pub networks: bool,
+}
+
+/// Rows of the targeted prune menu opened with `P`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PruneAction {
+    Images,
+    Containers,
+    Networks,
+    System,
+}
+
+impl PruneAction {
+    pub const MENU: [(Self, &'static str, &'static str); 4] = [
+        (Self::Images, "Images", "remove dangling and unused images"),
+        (Self::Containers, "Containers", "remove stopped containers"),
+        (Self::Networks, "Networks", "remove unused networks"),
+        (
+            Self::System,
+            "System",
+            "images + stopped containers + unused networks",
+        ),
+    ];
+
+    pub const fn scope(self) -> PruneScope {
+        match self {
+            Self::Images => PruneScope {
+                images: true,
+                containers: false,
+                networks: false,
+            },
+            Self::Containers => PruneScope {
+                images: false,
+                containers: true,
+                networks: false,
+            },
+            Self::Networks => PruneScope {
+                images: false,
+                containers: false,
+                networks: true,
+            },
+            Self::System => PruneScope {
+                images: true,
+                containers: true,
+                networks: true,
+            },
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Images => "Prune Images",
+            Self::Containers => "Prune Stopped Containers",
+            Self::Networks => "Prune Unused Networks",
+            Self::System => "System Prune",
+        }
+    }
+
+    /// Body text for the destructive confirmation dialog.
+    pub fn confirm_message(self) -> String {
+        match self {
+            Self::Images => "Remove dangling and unused images?".to_string(),
+            Self::Containers => "Remove stopped containers?".to_string(),
+            Self::Networks => "Remove unused networks?".to_string(),
+            Self::System => {
+                "Remove unused images, stopped containers, and unused networks?".to_string()
+            }
+        }
+    }
+}
+
 /// Stable target identifier captured when a destructive confirmation dialog opens.
 /// Never relies on transient list indices.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,7 +137,7 @@ pub enum TargetId {
         config_files: Option<String>,
     },
     Application,
-    SystemPrune,
+    PruneScope(PruneScope),
     TaskCancel {
         task_id: u64,
         title: String,
@@ -159,6 +235,9 @@ pub enum Modal {
         selected: usize,
     },
     Appearance(AppearanceDraft),
+    PruneMenu {
+        selected: usize,
+    },
     Help,
     ResourceDetail {
         target: ResourceTarget,
@@ -942,6 +1021,10 @@ impl App {
                 self.handle_pull_modal_key(key);
                 return;
             }
+            Modal::PruneMenu { .. } => {
+                self.handle_prune_menu_key(key);
+                return;
+            }
             Modal::ComposeMenu { .. } => {
                 self.handle_compose_menu_key(key);
                 return;
@@ -1125,7 +1208,7 @@ impl App {
                     return;
                 }
                 KeyCode::Char('P') => {
-                    self.open_prune_confirm();
+                    self.open_prune_menu();
                     return;
                 }
                 KeyCode::Char('b') => {
@@ -1242,6 +1325,10 @@ impl App {
             }
             Modal::Appearance(_) => {
                 self.handle_appearance_mouse(mouse);
+                return;
+            }
+            Modal::PruneMenu { .. } => {
+                self.handle_prune_menu_mouse(mouse);
                 return;
             }
             Modal::ResourceDetail { .. } => {
@@ -1878,8 +1965,12 @@ impl App {
                     ComposeAction::Down { remove_volumes },
                 );
             }
-            (TargetId::SystemPrune, DestructiveKind::PruneUnused) => {
-                self.send_cmd(BackendCommand::PruneUnused);
+            (TargetId::PruneScope(scope), DestructiveKind::PruneUnused) => {
+                self.send_cmd(BackendCommand::Prune {
+                    images: scope.images,
+                    containers: scope.containers,
+                    networks: scope.networks,
+                });
                 self.status_message = "Pruning unused Docker resources...".to_string();
                 self.status_is_error = false;
             }
@@ -2765,17 +2856,86 @@ impl App {
         self.geometry_valid = false;
     }
 
-    fn open_prune_confirm(&mut self) {
-        let reclaim = format_bytes(self.reclaimable_bytes);
+    fn open_prune_menu(&mut self) {
+        self.modal = Modal::PruneMenu { selected: 0 };
+        self.geometry_valid = false;
+    }
+
+    fn run_prune_selection(&mut self) {
+        let Modal::PruneMenu { selected } = self.modal else {
+            return;
+        };
+        let Some((action, _, _)) = PruneAction::MENU.get(selected).copied() else {
+            return;
+        };
         self.modal = Modal::ConfirmDestructive(ConfirmDialog::new(
-            "Confirm System / Image Prune",
+            action.title(),
             format!(
-                "Prune unused/dangling images, stopped containers, and unused networks? Estimated reclaimable space: {reclaim}."
+                "{} Estimated reclaimable space: {}.",
+                action.confirm_message(),
+                format_bytes(self.reclaimable_bytes)
             ),
-            TargetId::SystemPrune,
+            TargetId::PruneScope(action.scope()),
             DestructiveKind::PruneUnused,
         ));
         self.geometry_valid = false;
+    }
+
+    fn handle_prune_menu_key(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Esc {
+            self.modal = Modal::None;
+            self.geometry_valid = false;
+            return;
+        }
+        if key.code == KeyCode::F(1) {
+            let current = std::mem::replace(&mut self.modal, Modal::None);
+            self.open_help(Some(current));
+            return;
+        }
+        let count = PruneAction::MENU.len();
+        if compose_menu_geometry(self.current_terminal_area(), count).is_none() {
+            return;
+        }
+        if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
+            self.run_prune_selection();
+            return;
+        }
+        if let Modal::PruneMenu { selected } = &mut self.modal {
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    *selected = (*selected + count - 1) % count;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *selected = (*selected + 1) % count;
+                }
+                KeyCode::Char(c @ '1'..='4') => {
+                    *selected = (c as usize) - ('1' as usize);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn handle_prune_menu_mouse(&mut self, mouse: MouseEvent) {
+        if !self.geometry_valid || mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return;
+        }
+        let Some(geometry) =
+            compose_menu_geometry(self.current_terminal_area(), PruneAction::MENU.len())
+        else {
+            return;
+        };
+        let position = (mouse.column, mouse.row).into();
+        if geometry.close.contains(position) {
+            self.modal = Modal::None;
+            self.geometry_valid = false;
+        } else if geometry.run.contains(position) {
+            self.run_prune_selection();
+        } else if geometry.rows.contains(position)
+            && let Modal::PruneMenu { selected } = &mut self.modal
+        {
+            *selected = usize::from(mouse.row - geometry.rows.y);
+        }
     }
 
     fn open_or_resume_pty(&mut self) {
