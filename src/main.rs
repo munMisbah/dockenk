@@ -274,6 +274,15 @@ fn run_tui(
             dirty = false;
         }
 
+        if let Some(text) = app.take_clipboard_request()
+            && session.copy_to_clipboard(&text).is_err()
+        {
+            app.status_message =
+                "Clipboard copy failed (terminal may not support OSC 52)".to_string();
+            app.status_is_error = true;
+            dirty = true;
+        }
+
         if app.should_quit {
             break Ok(());
         }

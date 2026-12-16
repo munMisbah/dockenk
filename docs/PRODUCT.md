@@ -81,7 +81,7 @@ Menggabungkan pemantauan log dan pemeriksaan konfigurasi mendalam dalam tiga tab
    - **JSON Pretty-Print Toggle (`j`):** Mendeteksi baris log berformat JSON (structured logging) dan merapikannya dengan pewarnaan key/value semantik tanpa merusak baris teks biasa.
    - **Follow Lock (`f`):** Mengunci auto-scroll ke baris terbaru (`tail -f`); otomatis tertahan (*paused*) saat pengguna menggulir ke atas via keyboard atau mouse wheel, dan aktif kembali saat kembali ke dasar buffer atau menekan `f`.
 2. **Tab `Env` (Environment Variables):**
-   - Menampilkan tabel `KEY = VALUE` yang sudah diurutkan dan disanitasi, lengkap dengan pencarian cepat dan fitur salin nilai ke clipboard (`y`), tanpa perlu mencari di dalam JSON mentah.
+   - Menampilkan tabel `KEY = VALUE` yang sudah diurutkan dan disanitasi, lengkap dengan pencarian cepat dan salin baris terpilih ke clipboard terminal via OSC 52 (`y`), tanpa perlu mencari di dalam JSON mentah.
 3. **Tab `Inspect/Mounts` (Structured Container Metadata):**
    - Menyajikan ringkasan terstruktur dari metadata penting container: Container ID, Image SHA, Command/Entrypoint, WorkingDir, RestartPolicy, User, Capabilities/Privileged flag, Healthcheck command, serta daftar detail Mounts (`Bind`, `Volume`, `tmpfs`) beserta mode `RW`/`RO`.
 

@@ -146,8 +146,8 @@ const LOGS_INSPECTOR_ITEMS: &[HelpItem] = &[
         description: "Toggle sensitive value masking (PASSWORD/SECRET/TOKEN/KEY) in Env tab",
     },
     HelpItem {
-        key: "y / Ctrl+C",
-        description: "Copy selected log line or Env/Inspect entry",
+        key: "y",
+        description: "Copy selected Env row (KEY=VALUE) to the terminal clipboard via OSC 52",
     },
     HelpItem {
         key: "Ctrl+L",

@@ -96,7 +96,7 @@ print("Fixture Compose operation completed", flush=True)
                 elif path.endswith("/system/df"):
                     data = {"LayersSize": 0, "Images": [], "Containers": [], "Volumes": [], "BuildCache": []}
                 elif path.endswith(f"/containers/{container_id}/json"):
-                    data = {"Id": container_id, "Name": "/mousefixture-worker", "State": {"Running": True, "Status": "running"}, "Config": {"Env": []}, "Mounts": [], "NetworkSettings": {}}
+                    data = {"Id": container_id, "Name": "/mousefixture-worker", "State": {"Running": True, "Status": "running"}, "Config": {"Env": ["ALPHA=one", "BETA=two"]}, "Mounts": [], "NetworkSettings": {}}
                 elif path.endswith("/stats") or path.endswith("/logs"):
                     self.respond(b"", raw=True)
                     return
@@ -269,8 +269,15 @@ def mouse_parity(app):
     app.until(b"Filter: ")
     app.send(b"\x1b")
     app.wait_for(lambda: "Filter: " not in app.screen.text(), "filter editor closed")
+    app.send(b"]")
+    app.until(b"BETA=two")
+    app.send(b"y")
+    app.wait_for(
+        lambda: b"\x1b]52;c;QUxQSEE9b25l\x07" in app.output,
+        "OSC 52 clipboard payload",
+    )
     print(
-        "PASS parity: card-header click toggles zoom; helper [p] Pull opens the dialog; filter chip opens the editor",
+        "PASS parity: card-header click toggles zoom; helper [p] Pull opens the dialog; filter chip opens the editor; Env y copies via OSC 52",
         flush=True,
     )
 

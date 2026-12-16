@@ -407,15 +407,15 @@ Seluruh shortcut lengkap di bawah ini dikelompokkan secara identik pada modal **
 | Shortcut | Aksi |
 | --- | --- |
 | `[` / `]` atau `Alt+Left` / `Right` | Pindah antar-tab internal: **`Logs`** ⇄ **`Env`** ⇄ **`Inspect/Mounts`** |
-| `Up` / `Down`, `PgUp` / `PgDn`, `Home` / `End` | Scroll baris log atau struktur JSON Inspector (`Home`/`g` ke awal, `End`/`G` ke baris paling bawah) |
+| `Up` / `Down`, `PgUp` / `PgDn`, `Home` / `End` | Scroll baris log atau struktur JSON Inspector; pada tab `Env` memindahkan seleksi baris (`Home`/`g` ke awal, `End`/`G` ke baris paling bawah) |
 | `Left` / `Right` | Scroll horizontal pada baris log panjang atau JSON |
-| `f` | Toggle **Follow / Tail Mode** (`ON`/`OFF`); scroll ke atas otomatis menjeda `Follow`, menekan `End`/`G` atau `f` mengaktifkannya kembali |
+| `f` | Toggle **Follow / Tail Mode** (`ON`/`OFF`); scroll ke atas otomatis menjeda `Follow`, gulir kembali ke dasar atau menekan `End`/`G`/`f` mengaktifkannya kembali |
 | `j` | Toggle **JSON Pretty-Print** otomatis pada baris log berformat JSON |
 | `w` | Toggle **Word Wrap** pada viewport log |
 | `t` | Toggle penampilan **Timestamp** Docker pada baris log |
 | `/` atau `Ctrl+F` | Buka field **Filter / Search** log atau key JSON/Env (`Enter`/`F3` hasil berikutnya, `Shift+F3` hasil sebelumnya) |
 | `m` | Toggle **Masking Nilai Sensitif** (`PASSWORD`, `SECRET`, `TOKEN`, `KEY`) pada tab `Env` (default: **Masked `••••••••`**) |
-| `y` / `Ctrl+C` | Salin baris log terpilih, blok seleksi, atau nilai JSON/Env ke clipboard |
+| `y` | Salin baris `Env` terpilih (`KEY=VALUE`) ke clipboard terminal via **OSC 52** (best-effort; terminal tanpa dukungan mengabaikannya) |
 | `Ctrl+L` | Bersihkan marker visual viewport log lokal (menambahkan garis pembatas `─── Cleared at HH:MM:SS ───` tanpa menghapus log daemon Docker) |
 
 ### 7.4 Kartu 4, 5, 6 (`Images`, `Networks & Mounts`, `Tasks & Pulling`)

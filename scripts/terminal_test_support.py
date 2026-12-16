@@ -43,6 +43,17 @@ class Screen:
             if data[cursor] == "\x1b":
                 if len(data) - cursor < 2:
                     break
+                if data[cursor + 1] == "]":
+                    # OSC (clipboard/title): consume until BEL or ST.
+                    bel = data.find("\x07", cursor + 2)
+                    st = data.find("\x1b\\", cursor + 2)
+                    if bel < 0 and st < 0:
+                        break
+                    if bel >= 0 and (st < 0 or bel < st):
+                        cursor = bel + 1
+                    else:
+                        cursor = st + 2
+                    continue
                 if data[cursor + 1] == "[":
                     match = self.CSI.match(data, cursor)
                     if match is None:

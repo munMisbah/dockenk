@@ -1588,18 +1588,7 @@ fn draw_env_tab(
 ) {
     let theme = &app.theme;
     let icons = app.options.icons;
-    let query = app.logs.filter_query.to_ascii_lowercase();
-    let filtered: Vec<_> = app
-        .inspect
-        .env_vars
-        .iter()
-        .filter(|e| {
-            query.is_empty()
-                || e.key.to_ascii_lowercase().contains(&query)
-                || (!e.is_sensitive || !app.env_masked)
-                    && e.value.to_ascii_lowercase().contains(&query)
-        })
-        .collect();
+    let filtered = app.filtered_env_entries();
 
     let total = filtered.len();
     let view_h = usize::from(rows_rect.height);
@@ -1632,6 +1621,35 @@ fn draw_env_tab(
             let y = rows_rect.y + row_idx;
             let right = rows_rect.right();
             let mut x = rows_rect.x + 1;
+            let selected = idx == app.env_selected.min(total.saturating_sub(1));
+            let selected_style = {
+                let style = theme.selection_style();
+                if focused {
+                    style.add_modifier(Modifier::BOLD)
+                } else {
+                    style
+                }
+            };
+            if selected {
+                fill_rect(
+                    buf,
+                    Rect::new(rows_rect.x, y, rows_rect.width, 1),
+                    selected_style,
+                );
+            }
+            let key_style = if selected {
+                selected_style
+            } else {
+                Style::default()
+                    .bg(theme.canvas)
+                    .fg(theme.syntax(SyntaxToken::Function))
+                    .add_modifier(Modifier::BOLD)
+            };
+            let eq_style = if selected {
+                selected_style
+            } else {
+                Style::default().bg(theme.canvas).fg(theme.muted)
+            };
 
             let key_clean = sanitize_ui_cow(&entry.key);
             x += write_clipped(
@@ -1640,19 +1658,9 @@ fn draw_env_tab(
                 y,
                 right.saturating_sub(x) as usize,
                 key_clean.as_ref(),
-                Style::default()
-                    .bg(theme.canvas)
-                    .fg(theme.syntax(SyntaxToken::Function))
-                    .add_modifier(Modifier::BOLD),
+                key_style,
             );
-            x += write_clipped(
-                buf,
-                x,
-                y,
-                right.saturating_sub(x) as usize,
-                "=",
-                Style::default().bg(theme.canvas).fg(theme.muted),
-            );
+            x += write_clipped(buf, x, y, right.saturating_sub(x) as usize, "=", eq_style);
 
             let (val_text, val_style) = if entry.is_sensitive && app.env_masked {
                 (
@@ -1667,6 +1675,7 @@ fn draw_env_tab(
                         .fg(theme.syntax(SyntaxToken::String)),
                 )
             };
+            let val_style = if selected { selected_style } else { val_style };
             let avail = right.saturating_sub(x) as usize;
             let fitted = fit_str_with_ellipsis(val_text.as_ref(), avail, icons);
             write_clipped(buf, x, y, avail, fitted.as_ref(), val_style);
@@ -2541,17 +2550,21 @@ fn draw_status_dock(frame: &mut Frame, area: Rect, framed: bool, app: &App) {
 
     // Build right-hand telemetry summary
     let mut right_parts: Vec<String> = Vec::new();
-    if let Some(cid) = &app.active_pty_container
+    let background_ptys = app
+        .pty_sessions
+        .values()
+        .filter(|session| session.minimized)
+        .count();
+    let pty_icon = theme::chrome_icon(ChromeIcon::FloatingTerminal, icons);
+    if background_ptys > 0 {
+        right_parts.push(format!("{pty_icon} PTY: {background_ptys} bg"));
+    } else if let Some(cid) = &app.active_pty_container
         && let Some(pty) = app.pty_sessions.get(cid)
     {
-        let pty_icon = theme::chrome_icon(ChromeIcon::FloatingTerminal, icons);
         right_parts.push(format!(
             "{pty_icon} PTY: {}",
             sanitize_ui_cow(&pty.container_name)
         ));
-    } else if !app.pty_sessions.is_empty() {
-        let pty_icon = theme::chrome_icon(ChromeIcon::FloatingTerminal, icons);
-        right_parts.push(format!("{pty_icon} PTY: {}", app.pty_sessions.len()));
     }
     right_parts.push(if app.logs.follow_tail {
         "Follow: ON".to_string()

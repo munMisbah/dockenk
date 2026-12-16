@@ -2,7 +2,8 @@
 //! inspector tabs, the filter affordance, and card scrollbar drags.
 
 use super::super::*;
-use crate::docker::ImageSummary;
+use super::key;
+use crate::docker::{EnvVarEntry, ImageSummary};
 use ratatui::{Terminal, backend::TestBackend};
 use tokio::sync::mpsc;
 
@@ -186,4 +187,69 @@ fn card_scrollbar_drag_reaches_the_end_of_the_list() {
         rail.rail.y,
     ));
     assert_eq!(app.image_scroll, rail.total - view);
+}
+
+fn env(key: &str, value: &str) -> EnvVarEntry {
+    EnvVarEntry {
+        key: key.to_string(),
+        value: value.to_string(),
+        is_sensitive: false,
+    }
+}
+
+#[test]
+fn env_copy_targets_the_selected_row_and_follows_arrow_keys() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.inspect.env_vars = vec![env("ALPHA", "one"), env("BETA", "two")];
+    app.focused_pane = PaneId::LogsInspector;
+    app.inspector_tab = InspectorTab::Env;
+    draw(&mut app, 120, 36);
+
+    app.handle_key(key(KeyCode::Char('y')));
+    assert_eq!(app.take_clipboard_request().as_deref(), Some("ALPHA=one"));
+
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Char('y')));
+    assert_eq!(app.take_clipboard_request().as_deref(), Some("BETA=two"));
+
+    // End selects the last row; Home returns to the first.
+    app.handle_key(key(KeyCode::End));
+    app.handle_key(key(KeyCode::Char('y')));
+    assert_eq!(app.take_clipboard_request().as_deref(), Some("BETA=two"));
+    app.handle_key(key(KeyCode::Home));
+    app.handle_key(key(KeyCode::Char('y')));
+    assert_eq!(app.take_clipboard_request().as_deref(), Some("ALPHA=one"));
+}
+
+#[test]
+fn env_copy_is_rejected_outside_the_env_tab() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.inspect.env_vars = vec![env("ALPHA", "one")];
+    app.focused_pane = PaneId::LogsInspector;
+    app.inspector_tab = InspectorTab::Logs;
+    draw(&mut app, 120, 36);
+    app.handle_key(key(KeyCode::Char('y')));
+    assert!(app.take_clipboard_request().is_none());
+}
+
+#[test]
+fn scrolling_back_to_the_log_tail_resumes_follow() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.focused_pane = PaneId::LogsInspector;
+    app.inspector_tab = InspectorTab::Logs;
+    for index in 0..40 {
+        app.logs
+            .push_raw_line(None, &format!("line {index}"), false);
+    }
+    draw(&mut app, 120, 36);
+
+    app.handle_key(key(KeyCode::Up));
+    assert!(!app.logs.follow_tail, "scrolling up pauses follow");
+    for _ in 0..200 {
+        app.handle_key(key(KeyCode::Down));
+    }
+    assert!(
+        app.logs.follow_tail,
+        "scrolling back to the bottom resumes follow"
+    );
 }

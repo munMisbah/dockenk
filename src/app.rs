@@ -240,7 +240,9 @@ pub struct App {
     pub inspector_tab: InspectorTab,
     pub env_masked: bool,
     pub env_scroll: usize,
+    pub env_selected: usize,
     pub inspect_scroll: usize,
+    clipboard_request: Option<String>,
 
     // Card 4: Images
     pub images: Vec<ImageSummary>,
@@ -342,7 +344,9 @@ impl App {
             inspector_tab: InspectorTab::Logs,
             env_masked: true,
             env_scroll: 0,
+            env_selected: 0,
             inspect_scroll: 0,
+            clipboard_request: None,
 
             images: Vec::new(),
             image_selected: 0,
@@ -797,6 +801,7 @@ impl App {
                 }
                 self.inspect = detail;
                 self.env_scroll = 0;
+                self.env_selected = 0;
                 self.inspect_scroll = 0;
                 self.networks_scroll = 0;
             }
@@ -1421,6 +1426,19 @@ impl App {
                 {
                     self.inspector_tab = tab;
                     self.geometry_valid = false;
+                    return;
+                }
+                if self.inspector_tab == InspectorTab::Env {
+                    let body_y = content_rect.y
+                        + 1
+                        + u16::from(self.filter_editing && content_rect.height >= 3);
+                    if row >= body_y {
+                        let total = self.filtered_env_entries().len();
+                        let idx = self.env_scroll.saturating_add(usize::from(row - body_y));
+                        if idx < total {
+                            self.env_selected = idx;
+                        }
+                    }
                 }
             }
             PaneId::Images => {
@@ -1550,6 +1568,77 @@ impl App {
             ScrollTarget::Images => self.image_scroll = offset,
             ScrollTarget::Tasks => self.task_scroll = offset,
             ScrollTarget::ContextList => self.networks_scroll = offset,
+        }
+    }
+
+    /// Returns the Env rows matching the shared log filter, in display order.
+    ///
+    /// Rendering, click targeting, and clipboard copy share this selection so the
+    /// highlighted row is exactly the one `y` copies.
+    pub fn filtered_env_entries(&self) -> Vec<&EnvVarEntry> {
+        let query = self.logs.filter_query.to_ascii_lowercase();
+        self.inspect
+            .env_vars
+            .iter()
+            .filter(|entry| {
+                query.is_empty()
+                    || entry.key.to_ascii_lowercase().contains(&query)
+                    || (!entry.is_sensitive || !self.env_masked)
+                        && entry.value.to_ascii_lowercase().contains(&query)
+            })
+            .collect()
+    }
+
+    /// Queues the clipboard payload; the TUI loop emits it as OSC 52 after the frame.
+    pub fn take_clipboard_request(&mut self) -> Option<String> {
+        self.clipboard_request.take()
+    }
+
+    fn copy_selected_env(&mut self) {
+        let copied = {
+            let entries = self.filtered_env_entries();
+            let index = self.env_selected.min(entries.len().saturating_sub(1));
+            entries.get(index).map(|entry| {
+                (
+                    sanitize_untrusted_text(&entry.key),
+                    format!("{}={}", entry.key, entry.value),
+                )
+            })
+        };
+        match copied {
+            Some((key, text)) => {
+                self.clipboard_request = Some(text);
+                self.status_message = format!("Copied Env {key} to clipboard (OSC 52)");
+                self.status_is_error = false;
+            }
+            None => {
+                self.status_message = "No Env entry selected to copy".to_string();
+                self.status_is_error = true;
+            }
+        }
+    }
+
+    fn move_env_selection(&mut self, delta: isize) {
+        let total = self.filtered_env_entries().len();
+        if total == 0 {
+            self.env_selected = 0;
+            return;
+        }
+        let last = total - 1;
+        let next = (self.env_selected.min(last) as isize + delta).clamp(0, last as isize) as usize;
+        self.env_selected = next;
+        let view = self.pane_viewport_rows(PaneId::LogsInspector).max(1);
+        if next < self.env_scroll {
+            self.env_scroll = next;
+        } else if next >= self.env_scroll + view {
+            self.env_scroll = next + 1 - view;
+        }
+    }
+
+    fn step_inspector(&mut self, delta: isize) {
+        match self.inspector_tab {
+            InspectorTab::Env => self.move_env_selection(delta),
+            _ => self.scroll_pane(PaneId::LogsInspector, delta),
         }
     }
 
@@ -2462,16 +2551,28 @@ impl App {
             KeyCode::Char('/') => {
                 self.filter_editing = true;
             }
-            KeyCode::Up => self.scroll_pane(PaneId::LogsInspector, -1),
-            KeyCode::Down => self.scroll_pane(PaneId::LogsInspector, 1),
-            KeyCode::PageUp => self.scroll_pane(PaneId::LogsInspector, -10),
-            KeyCode::PageDown => self.scroll_pane(PaneId::LogsInspector, 10),
+            KeyCode::Char('y') | KeyCode::Char('Y') => {
+                if self.inspector_tab == InspectorTab::Env {
+                    self.copy_selected_env();
+                } else {
+                    self.status_message =
+                        "Copy is available on the Env tab (press [ / ] to switch)".to_string();
+                    self.status_is_error = false;
+                }
+            }
+            KeyCode::Up => self.step_inspector(-1),
+            KeyCode::Down => self.step_inspector(1),
+            KeyCode::PageUp => self.step_inspector(-10),
+            KeyCode::PageDown => self.step_inspector(10),
             KeyCode::Home | KeyCode::Char('g') => match self.inspector_tab {
                 InspectorTab::Logs => {
                     self.logs.follow_tail = false;
                     self.logs.scroll_top = 0;
                 }
-                InspectorTab::Env => self.env_scroll = 0,
+                InspectorTab::Env => {
+                    self.env_selected = 0;
+                    self.env_scroll = 0;
+                }
                 InspectorTab::InspectMounts => self.inspect_scroll = 0,
             },
             KeyCode::End | KeyCode::Char('G') => match self.inspector_tab {
@@ -2481,7 +2582,8 @@ impl App {
                     self.logs.scroll_top = total.saturating_sub(1);
                 }
                 InspectorTab::Env => {
-                    self.env_scroll = self.inspect.env_vars.len().saturating_sub(1);
+                    self.env_selected = self.filtered_env_entries().len().saturating_sub(1);
+                    self.move_env_selection(0);
                 }
                 InspectorTab::InspectMounts => {
                     let lines = self.inspect.raw_json_pretty.lines().count();
@@ -3081,6 +3183,7 @@ impl App {
         self.logs.clear();
         self.inspect = ContainerInspectDetail::default();
         self.env_scroll = 0;
+        self.env_selected = 0;
         self.inspect_scroll = 0;
         self.networks_scroll = 0;
 
@@ -3128,6 +3231,9 @@ impl App {
                     } else {
                         self.logs.scroll_top =
                             self.logs.scroll_top.saturating_add(step).min(max_off);
+                        if self.logs.scroll_top >= max_off {
+                            self.logs.follow_tail = true;
+                        }
                     }
                 }
                 InspectorTab::Env => {

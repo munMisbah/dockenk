@@ -233,6 +233,20 @@ impl TerminalSession {
         self.signals.pending()
     }
 
+    /// Copies `text` to the user's clipboard through an OSC 52 sequence.
+    ///
+    /// Best-effort: terminals without OSC 52 support silently ignore it, and the
+    /// application never reads the clipboard or stores the payload after sending.
+    pub fn copy_to_clipboard(&mut self, text: &str) -> io::Result<()> {
+        use std::io::Write;
+        let encoded = base64_encode(text.as_bytes());
+        let backend = self.terminal.backend_mut();
+        backend.write_all(b"\x1b]52;c;")?;
+        backend.write_all(encoded.as_bytes())?;
+        backend.write_all(b"\x07")?;
+        backend.flush()
+    }
+
     /// Atomically checks and clears whether `SIGWINCH` was received.
     pub fn take_resize(&self) -> bool {
         self.signals.take_resize()
@@ -265,6 +279,31 @@ impl TerminalSession {
 /// independently applying `NO_COLOR`.
 pub fn use_theme_color_policy() {
     crossterm::style::force_color_output(true);
+}
+
+/// Standard base64 (RFC 4648, padded) used for the OSC 52 payload.
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).map_or(0, |b| u32::from(*b));
+        let b2 = chunk.get(2).map_or(0, |b| u32::from(*b));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[(triple >> 18) as usize & 0x3f] as char);
+        out.push(ALPHABET[(triple >> 12) as usize & 0x3f] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(triple >> 6) as usize & 0x3f] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[triple as usize & 0x3f] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 /// Verifies that both `stdin` and `stdout` are attached to interactive TTY devices.
@@ -346,6 +385,16 @@ mod tests {
         assert_eq!(TerminationSignal::SigInt.name(), "SIGINT");
         #[cfg(unix)]
         assert_eq!(TerminationSignal::SigHup.name(), "SIGHUP");
+    }
+
+    #[test]
+    fn osc52_payload_is_padded_standard_base64() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"ALPHA=one"), "QUxQSEE9b25l");
+        assert_eq!(base64_encode("café".as_bytes()), "Y2Fmw6k=");
     }
 
     #[test]
