@@ -103,9 +103,9 @@ Menggabungkan pemantauan log dan pemeriksaan konfigurasi mendalam dalam tiga tab
 
 ### 2.6 Kartu `[6]` Tasks & Pulling (Background Jobs & Disk Telemetry)
 
-- **Multi-Layer Image Pull Tracker:** Saat pengguna menarik image melalui `[p]` atau `Compose Pull`, kartu ini menampilkan daftar layer image (`sha256 short id`) beserta progress bar individual (`Downloading`, `Verifying Checksum`, `Extracting`, `Pull complete`, `Already exists`) dan kecepatan/progres agregat secara real-time.
+- **Multi-Layer Image Pull Tracker:** Saat pengguna menarik image melalui `[p]` atau `Compose Pull`, kartu ini menampilkan daftar layer image (`sha256 short id`) beserta progress bar individual (`Downloading`, `Verifying Checksum`, `Extracting`, `Pull complete`, `Already exists`) dan progres agregat secara real-time.
 - **Antrean & Log Aksi Background:** Menampilkan status pekerjaan asinkron yang sedang berjalan maupun yang baru selesai (seperti `compose up -d`, `compose build`, `system prune`, atau `image pull`), lengkap dengan indikator spinner/sukses/error.
-- **Telemetri Disk Docker (`/system/df`):** Menampilkan ringkasan penggunaan ruang disk oleh Images, Containers, Local Volumes, dan Build Cache, beserta estimasi **Reclaimable Space** dan shortcut menuju `System Prune` terarah.
+- **Telemetri Disk Docker (`/system/df`):** Menampilkan ringkasan penggunaan ruang disk oleh Images, Containers, Local Volumes, dan Build Cache saat lebar kartu mencukupi (baris breakdown turun ke reclaimable saja pada kartu sempit), beserta estimasi **Reclaimable Space** dan shortcut menuju `System Prune` terarah.
 
 ### 2.7 Floating / Popup PTY Bash Terminal (`[b]`)
 

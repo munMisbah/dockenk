@@ -4,7 +4,7 @@
 use super::super::*;
 use super::key;
 use crate::docker::{
-    ContainerInspectDetail, EnvVarEntry, ImageSummary, MountPointInfo, NetworkAttachment,
+    ContainerInspectDetail, DiskUsage, EnvVarEntry, ImageSummary, MountPointInfo, NetworkAttachment,
 };
 use ratatui::{Terminal, backend::TestBackend};
 use tokio::sync::mpsc;
@@ -373,4 +373,41 @@ fn inspect_lines_expose_structured_fields_and_attachment_metadata() {
 
     app.logs.filter_query = "Privileged".into();
     assert_eq!(app.inspect_lines().len(), 1);
+}
+
+fn rendered_text(app: &mut App, width: u16, height: u16) -> String {
+    app.handle_resize(width, height);
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+    terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect()
+}
+
+#[test]
+fn tasks_card_shows_disk_breakdown_only_when_df_was_available() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.reclaimable_bytes = 4 * 1024;
+    app.focused_pane = PaneId::TasksPulling;
+    app.zoomed_pane = Some(PaneId::TasksPulling);
+    let without_df = rendered_text(&mut app, 120, 36);
+    assert!(without_df.contains("Disk reclaimable:"));
+    assert!(!without_df.contains("Disk: IMG"));
+
+    app.disk_usage = Some(DiskUsage {
+        images: 1024,
+        containers: 2048,
+        volumes: 4096,
+        build_cache: 0,
+    });
+    let with_df = rendered_text(&mut app, 120, 36);
+    assert!(with_df.contains("Disk: IMG "));
+    assert!(with_df.contains("CTR "));
+    assert!(with_df.contains("VOL "));
+    assert!(with_df.contains("CACHE "));
+    assert!(with_df.contains("Disk reclaimable:"));
 }

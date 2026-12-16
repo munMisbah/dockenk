@@ -23,9 +23,9 @@ use crate::{
     compose::{ComposeAction, ContainerSummary, ExplorerItem, group_containers},
     config::{self, UserConfig},
     docker::{
-        BackendCommand, BackendEvent, BackgroundTask, ContainerInspectDetail, EnvVarEntry,
-        ImageSummary, LayerProgress, LifecycleAction, MountPointInfo, NetworkAttachment, TaskKind,
-        TaskStatus,
+        BackendCommand, BackendEvent, BackgroundTask, ContainerInspectDetail, DiskUsage,
+        EnvVarEntry, ImageSummary, LayerProgress, LifecycleAction, MountPointInfo,
+        NetworkAttachment, TaskKind, TaskStatus,
     },
     field::Field,
     logs::{LogBufferModel, sanitize_untrusted_text},
@@ -337,6 +337,7 @@ pub struct App {
     pub task_selected: usize,
     pub task_scroll: usize,
     pub reclaimable_bytes: u64,
+    pub disk_usage: Option<DiskUsage>,
     pub next_task_id: u64,
 
     // Floating PTY Bash Terminal sessions
@@ -438,6 +439,7 @@ impl App {
             task_selected: 0,
             task_scroll: 0,
             reclaimable_bytes: 0,
+            disk_usage: None,
             next_task_id: 1,
 
             pty_sessions: HashMap::new(),
@@ -851,6 +853,7 @@ impl App {
                 containers,
                 images,
                 reclaimable_bytes,
+                disk_usage,
             } => {
                 // Auto-expand any newly seen compose projects on first snapshot.
                 let was_empty = self.containers.is_empty();
@@ -862,6 +865,7 @@ impl App {
                 self.containers = containers;
                 self.images = images;
                 self.reclaimable_bytes = reclaimable_bytes;
+                self.disk_usage = disk_usage;
 
                 if self.image_selected >= self.images.len() {
                     self.image_selected = self.images.len().saturating_sub(1);
@@ -4075,6 +4079,7 @@ mod tests {
         assert_eq!(app.selected_container_id, None);
 
         app.apply_backend_event(BackendEvent::SnapshotUpdated {
+            disk_usage: None,
             containers: vec![ContainerSummary {
                 id: "live-cid-001".to_string(),
                 short_id: "live-cid".to_string(),

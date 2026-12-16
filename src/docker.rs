@@ -91,6 +91,15 @@ pub struct ContainerInspectDetail {
     pub restart_policy: String,
 }
 
+/// Disk usage breakdown from `/system/df` shown in `[6] Tasks & Pulling`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DiskUsage {
+    pub images: u64,
+    pub containers: u64,
+    pub volumes: u64,
+    pub build_cache: u64,
+}
+
 /// Per-layer download/extract progress for image pulls in `[6] Tasks & Pulling`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LayerProgress {
@@ -211,6 +220,7 @@ pub enum BackendEvent {
         containers: Vec<ContainerSummary>,
         images: Vec<ImageSummary>,
         reclaimable_bytes: u64,
+        disk_usage: Option<DiskUsage>,
     },
     ResourceInventoryUpdated(crate::resources::ResourceSnapshot),
     ContainerStateChanged {
@@ -1030,20 +1040,28 @@ async fn refresh_core_snapshot(
     }
     images.sort_by(|a, b| a.repo_tag.cmp(&b.repo_tag).then_with(|| a.id.cmp(&b.id)));
 
-    let reclaimable_bytes = match tokio::time::timeout(Duration::from_secs(3), client.df()).await {
-        Ok(Ok(df_resp)) => estimate_reclaimable_bytes(&df_resp),
-        _ => images
-            .iter()
-            .filter(|i| !i.in_use || i.dangling)
-            .map(|i| i.size_bytes)
-            .sum(),
-    };
+    let (reclaimable_bytes, disk_usage) =
+        match tokio::time::timeout(Duration::from_secs(3), client.df()).await {
+            Ok(Ok(df_resp)) => (
+                estimate_reclaimable_bytes(&df_resp),
+                Some(disk_usage_from(&df_resp)),
+            ),
+            _ => (
+                images
+                    .iter()
+                    .filter(|i| !i.in_use || i.dangling)
+                    .map(|i| i.size_bytes)
+                    .sum(),
+                None,
+            ),
+        };
 
     let _ = evt_tx
         .send(BackendEvent::SnapshotUpdated {
             containers,
             images,
             reclaimable_bytes,
+            disk_usage,
         })
         .await;
 
@@ -1068,6 +1086,45 @@ fn format_ports_summary(ports: &[bollard::models::Port]) -> String {
         }
     }
     parts.join(", ")
+}
+
+fn disk_usage_from(df_resp: &bollard::models::SystemDataUsageResponse) -> DiskUsage {
+    let bytes = |value: Option<i64>| value.unwrap_or(0).max(0) as u64;
+    let images = bytes(df_resp.layers_size);
+    let containers = df_resp
+        .containers
+        .as_ref()
+        .map(|list| {
+            list.iter()
+                .map(|c| bytes(c.size_rw))
+                .fold(0u64, u64::saturating_add)
+        })
+        .unwrap_or(0);
+    let volumes = df_resp
+        .volumes
+        .as_ref()
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| v.usage_data.as_ref())
+                .map(|usage| bytes(Some(usage.size)))
+                .fold(0u64, u64::saturating_add)
+        })
+        .unwrap_or(0);
+    let build_cache = df_resp
+        .build_cache
+        .as_ref()
+        .map(|list| {
+            list.iter()
+                .map(|cache| bytes(cache.size))
+                .fold(0u64, u64::saturating_add)
+        })
+        .unwrap_or(0);
+    DiskUsage {
+        images,
+        containers,
+        volumes,
+        build_cache,
+    }
 }
 
 fn estimate_reclaimable_bytes(df_resp: &bollard::models::SystemDataUsageResponse) -> u64 {
@@ -2439,6 +2496,49 @@ mod tests {
         assert_eq!(parsed.key, "DB_SECRET");
         assert_eq!(parsed.value, "supersecret");
         assert!(parsed.is_sensitive);
+    }
+
+    #[test]
+    fn disk_usage_breakdown_sums_categories() {
+        use bollard::models::{
+            BuildCache, ContainerSummary, SystemDataUsageResponse, Volume, VolumeUsageData,
+        };
+
+        let resp = SystemDataUsageResponse {
+            layers_size: Some(1000),
+            containers: Some(vec![
+                ContainerSummary {
+                    size_rw: Some(200),
+                    ..Default::default()
+                },
+                ContainerSummary {
+                    size_rw: Some(50),
+                    ..Default::default()
+                },
+            ]),
+            volumes: Some(vec![Volume {
+                usage_data: Some(VolumeUsageData {
+                    size: 300,
+                    ref_count: 1,
+                }),
+                ..Default::default()
+            }]),
+            build_cache: Some(vec![BuildCache {
+                size: Some(400),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            disk_usage_from(&resp),
+            DiskUsage {
+                images: 1000,
+                containers: 250,
+                volumes: 300,
+                build_cache: 400,
+            }
+        );
     }
 
     #[test]

@@ -2320,11 +2320,23 @@ fn draw_tasks_pulling_card(frame: &mut Frame, area: Rect, app: &App, hits: &mut 
     let muted = Style::default().bg(theme.canvas).fg(theme.muted);
     fill_rect(buf, inside, base);
 
-    // Reserve bottom row for reclaimable disk summary when height >= 2
-    let (tasks_area, reclaim_y) = if inside.height >= 2 {
+    // Reserve the bottom rows for the disk breakdown and reclaimable summary.
+    let summary_rows = if inside.height >= 3 && app.disk_usage.is_some() {
+        2
+    } else if inside.height >= 2 {
+        1
+    } else {
+        0
+    };
+    let (tasks_area, summary_y) = if summary_rows > 0 {
         (
-            Rect::new(inside.x, inside.y, inside.width, inside.height - 1),
-            Some(inside.bottom() - 1),
+            Rect::new(
+                inside.x,
+                inside.y,
+                inside.width,
+                inside.height - summary_rows,
+            ),
+            Some(inside.bottom() - summary_rows),
         )
     } else {
         (inside, None)
@@ -2496,14 +2508,36 @@ fn draw_tasks_pulling_card(frame: &mut Frame, area: Rect, app: &App, hits: &mut 
         }
     }
 
-    if let Some(ry) = reclaim_y {
+    if let Some(mut row_y) = summary_y {
+        if summary_rows == 2
+            && let Some(disk) = app.disk_usage
+        {
+            let breakdown = format!(
+                "Disk: IMG {} · CTR {} · VOL {} · CACHE {}",
+                format_bytes(disk.images),
+                format_bytes(disk.containers),
+                format_bytes(disk.volumes),
+                format_bytes(disk.build_cache)
+            );
+            let fitted =
+                fit_str_with_ellipsis(&breakdown, inside.width.saturating_sub(2) as usize, icons);
+            write_clipped(
+                buf,
+                inside.x + 1,
+                row_y,
+                inside.width.saturating_sub(1) as usize,
+                fitted.as_ref(),
+                muted,
+            );
+            row_y = row_y.saturating_add(1);
+        }
         let disk_txt = format!("Disk reclaimable: {}", format_bytes(app.reclaimable_bytes));
         let fitted =
             fit_str_with_ellipsis(&disk_txt, inside.width.saturating_sub(2) as usize, icons);
         write_clipped(
             buf,
             inside.x + 1,
-            ry,
+            row_y,
             inside.width.saturating_sub(1) as usize,
             fitted.as_ref(),
             muted,
