@@ -48,7 +48,7 @@ Ruang kerja utama Dockenk disusun dalam **Layout Bento 6-Kartu** ditambah frame 
 ╭─ Status ─────────────────────────────────────────────────────────────────────────────────╮
 │ 🟢 Docker 27.x (/var/run/docker.sock) │ Container: api-gateway (running) │ 🐚 PTY: 1 bg  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────╯
- [1-6] Panel  [s/x/r] Start/Stop/Restart  [b] Bash PTY  [c] Compose  [p] Pull  [z] Zoom  [F1] Help
+ [1-6] Panel  [s] Start  [x] Stop  [r] Restart  [d] Remove  [b] Bash  [c] Compose  [p] Pull  [z] Zoom  [F1] Help
 ```
 
 ### 2.1 Kartu `[1]` Explorer (Compose Projects & Containers Tree)
@@ -150,17 +150,17 @@ Dockenk menjamin paritas interaksi: seluruh tugas operasional dapat diselesaikan
 | Aksi / Konteks | Shortcut Keyboard | Interaksi Mouse Setara |
 | --- | --- | --- |
 | Fokus Kartu Bento `1`–`6` | `1`, `2`, `3`, `4`, `5`, `6` atau `Tab` / `Shift+Tab` | Klik kiri pada area atau border kartu mana pun |
-| Zoom / Unzoom Kartu Fokus | `z` | Klik tombol/indikator zoom pada header kartu |
+| Zoom / Unzoom Kartu Fokus | `z` | Klik header kartu (baris judul) |
 | Navigasi Daftar & Scroll | `Up`/`Down` (`j`/`k`), `PageUp`/`PageDown`, `Home`/`End` | Scroll wheel pada kartu (tanpa mencuri fokus kartu aktif), klik track, atau drag thumb scrollbar 1 kolom |
 | Resize Proporsi Panel | `Alt+Shift+Arrow` | Drag divider vertikal/horizontal `⋮` antar-kartu |
 | Ganti Tab di Kartu `[3]` | `[` / `]` | Klik langsung pada label tab `[Logs]`, `[Env]`, `[Inspect/Mounts]` |
-| Aksi Container | `s` (Start), `x` (Stop), `r` (Restart), `u` (Pause), `d` (Remove) | Klik item pada bar `Helper` bawah atau tombol dialog konfirmasi |
-| Floating PTY Bash Terminal | `b` (Buka/Resume), `Ctrl+G` (Hide ke background) | Klik helper `[b] Bash PTY` atau tombol `[Ctrl+G] Hide` di header modal |
+| Aksi Container | `s` (Start), `x` (Stop), `r` (Restart), `u` (Pause), `d` (Remove) | Klik chip `[s] Start`, `[x] Stop`, `[r] Restart`, atau `[d] Remove`; Pause/Kill tetap via keyboard |
+| Floating PTY Bash Terminal | `b` (Buka/Resume), `Ctrl+G` (Hide ke background) | Klik chip `[b] Bash` atau tombol `[Ctrl+G] Hide` di header modal |
 | Menu Docker Compose | `c` | Klik helper `[c] Compose` lalu pilih aksi |
 | Pull Image Baru | `p` | Klik helper `[p] Pull` |
-| Filter / Cari di Log & List | `Ctrl+F` atau `/` | Klik ikon/area filter pada kartu aktif |
+| Filter / Cari di Log & List | `Ctrl+F` atau `/` | Klik chip `⌕ Filter` di baris tab kartu `[3]` |
 | Pengaturan Tampilan Runtime | `Alt+P` (Tema, Mode Warna, Profil Ikon) | Klik opsi di dalam modal Appearance (`Apply` / `Cancel`) |
-| Bantuan & Keluar | `F1` atau `?` (Help), `q` atau `Ctrl+Q` (Quit) | Klik helper `[F1] Help` atau `[q] Quit` |
+| Bantuan & Keluar | `F1` atau `?` (Help), `q` atau `Ctrl+Q` (Quit) | Klik chip `[F1] All` atau `[Ctrl+Q] Quit` di Helper |
 
 ---
 

@@ -1,0 +1,189 @@
+//! Mouse parity for renderer-owned hit regions: helper chips, card-header zoom,
+//! inspector tabs, the filter affordance, and card scrollbar drags.
+
+use super::super::*;
+use crate::docker::ImageSummary;
+use ratatui::{Terminal, backend::TestBackend};
+use tokio::sync::mpsc;
+
+fn draw(app: &mut App, width: u16, height: u16) {
+    app.handle_resize(width, height);
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+}
+
+fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn click_at(app: &mut App, column: u16, row: u16) {
+    app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), column, row));
+}
+
+fn image(index: usize) -> ImageSummary {
+    ImageSummary {
+        id: format!("sha256:{index:064x}"),
+        short_id: format!("{index:08x}"),
+        repo_tag: format!("repo{index}:latest"),
+        size_bytes: 1024,
+        in_use: false,
+        dangling: false,
+    }
+}
+
+#[test]
+fn helper_chip_click_runs_the_same_action_as_its_key() {
+    let (tx, mut rx) = mpsc::channel(8);
+    let mut app = App::new(Options::default(), None, true, None, Some(tx));
+    draw(&mut app, 160, 36);
+
+    let pull = app
+        .hits
+        .helper
+        .iter()
+        .find(|(_, event)| {
+            event.code == KeyCode::Char('p') && event.modifiers == KeyModifiers::NONE
+        })
+        .map(|(rect, _)| *rect)
+        .expect("Explorer helper must expose the Pull chip");
+    click_at(&mut app, pull.x, pull.y);
+    assert_eq!(app.modal, Modal::PullImage);
+    assert!(rx.try_recv().is_err(), "opening Pull must not dispatch yet");
+
+    // Ctrl+Q chip must take the same quit path as the keyboard shortcut.
+    app.modal = Modal::None;
+    draw(&mut app, 160, 36);
+    let quit = app
+        .hits
+        .helper
+        .iter()
+        .find(|(_, event)| {
+            event.code == KeyCode::Char('q') && event.modifiers == KeyModifiers::CONTROL
+        })
+        .map(|(rect, _)| *rect)
+        .expect("helper must expose the Quit chip");
+    click_at(&mut app, quit.x, quit.y);
+    assert!(app.should_quit);
+}
+
+#[test]
+fn helper_clicks_are_ignored_while_the_screen_guard_is_active() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    draw(&mut app, 30, 8);
+    assert_eq!(
+        app.geometry.unwrap().mode,
+        crate::chrome::LayoutMode::TooSmall
+    );
+    assert!(app.hits.helper.is_empty());
+    click_at(&mut app, 0, 7);
+    assert_eq!(app.modal, Modal::None);
+    assert!(!app.should_quit);
+}
+
+#[test]
+fn card_header_click_toggles_zoom_and_restores_it() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    draw(&mut app, 120, 36);
+    let card = app.geometry.unwrap().explorer.unwrap();
+
+    click_at(&mut app, card.x + 3, card.y);
+    assert_eq!(app.focused_pane, PaneId::Explorer);
+    assert_eq!(app.zoomed_pane, Some(PaneId::Explorer));
+
+    draw(&mut app, 120, 36);
+    let zoomed = app.geometry.unwrap().explorer.unwrap();
+    click_at(&mut app, zoomed.x + 3, zoomed.y);
+    assert_eq!(app.zoomed_pane, None);
+}
+
+#[test]
+fn inspector_tab_clicks_follow_the_rendered_labels() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.focused_pane = PaneId::LogsInspector;
+    draw(&mut app, 120, 36);
+
+    let env = app
+        .hits
+        .tabs
+        .iter()
+        .find(|(_, tab)| *tab == InspectorTab::Env)
+        .map(|(rect, _)| *rect)
+        .expect("Env tab must be rendered");
+    click_at(&mut app, env.x + env.width / 2, env.y);
+    assert_eq!(app.inspector_tab, InspectorTab::Env);
+
+    // The last column of the Logs label must still select Logs; an equal-thirds
+    // mapping would have selected a neighbour here.
+    draw(&mut app, 120, 36);
+    let logs = app
+        .hits
+        .tabs
+        .iter()
+        .find(|(_, tab)| *tab == InspectorTab::Logs)
+        .map(|(rect, _)| *rect)
+        .expect("Logs tab must be rendered");
+    click_at(&mut app, logs.right() - 1, logs.y);
+    assert_eq!(app.inspector_tab, InspectorTab::Logs);
+}
+
+#[test]
+fn filter_affordance_is_only_present_on_the_rendered_logs_tab() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.focused_pane = PaneId::LogsInspector;
+    draw(&mut app, 120, 36);
+    let chip = app.hits.filter.expect("Logs tab renders a filter chip");
+    click_at(&mut app, chip.x, chip.y);
+    assert!(app.filter_editing);
+
+    app.filter_editing = false;
+    app.inspector_tab = InspectorTab::Env;
+    draw(&mut app, 120, 36);
+    assert!(app.hits.filter.is_none());
+}
+
+#[test]
+fn card_scrollbar_drag_reaches_the_end_of_the_list() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.images = (0..40).map(image).collect();
+    draw(&mut app, 120, 36);
+
+    let rail = app
+        .hits
+        .rails
+        .iter()
+        .find(|info| info.target == ScrollTarget::Images)
+        .copied()
+        .expect("Images card must record its scroll rail");
+    let view = usize::from(rail.rail.height);
+    assert!(rail.total > view);
+
+    app.handle_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        rail.rail.x,
+        rail.rail.y,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        rail.rail.x,
+        rail.rail.bottom() - 1,
+    ));
+    app.handle_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        rail.rail.x,
+        rail.rail.bottom() - 1,
+    ));
+    assert_eq!(app.image_scroll, rail.total - view);
+
+    // A released drag must not keep scrolling on later pointer movement.
+    app.handle_mouse(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        rail.rail.x,
+        rail.rail.y,
+    ));
+    assert_eq!(app.image_scroll, rail.total - view);
+}

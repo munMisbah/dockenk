@@ -30,6 +30,7 @@ use crate::{
     field::Field,
     logs::{LogBufferModel, sanitize_untrusted_text},
     pty::{PtySessionState, encode_key_event},
+    scrollbar::{self, ScrollbarHit},
     stats::{ContainerStatsModel, ContainerStatsSnapshot, format_bytes},
     theme::{Options, Theme},
 };
@@ -166,6 +167,40 @@ pub enum Modal {
     },
 }
 
+/// A scrollable list whose rail was rendered in the last frame.
+#[derive(Clone, Copy, Debug)]
+pub struct ScrollRail {
+    pub target: ScrollTarget,
+    pub rail: Rect,
+    pub total: usize,
+    pub view: usize,
+    pub offset: usize,
+}
+
+/// Identifies which list owns a rendered scrollbar rail.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScrollTarget {
+    Explorer,
+    Logs,
+    Env,
+    Inspect,
+    Images,
+    Tasks,
+    ContextList,
+}
+
+/// Mouse hit regions recorded by the renderer for the last drawn frame.
+///
+/// Keeping the rectangles next to the drawing code makes mouse targeting match
+/// exactly what the user sees instead of recomputing label widths elsewhere.
+#[derive(Clone, Debug, Default)]
+pub struct RenderHits {
+    pub helper: Vec<(Rect, KeyEvent)>,
+    pub tabs: Vec<(Rect, InspectorTab)>,
+    pub filter: Option<Rect>,
+    pub rails: Vec<ScrollRail>,
+}
+
 struct QuitReturn {
     modal: Modal,
     help_return: Option<Box<Modal>>,
@@ -246,6 +281,8 @@ pub struct App {
     pub geometry: Option<BentoGeometry>,
     pub geometry_valid: bool,
     pub dragging_divider: bool,
+    pub hits: RenderHits,
+    rail_drag: Option<(ScrollTarget, u16)>,
 
     pub should_quit: bool,
 
@@ -339,6 +376,8 @@ impl App {
             geometry: None,
             geometry_valid: false,
             dragging_divider: false,
+            hits: RenderHits::default(),
+            rail_drag: None,
 
             should_quit: false,
 
@@ -1045,9 +1084,7 @@ impl App {
 
         // Ctrl+F jumps to Logs & Inspector filter field.
         if is_ctrl_char(key, 'f') {
-            self.focused_pane = PaneId::LogsInspector;
-            self.filter_editing = true;
-            self.geometry_valid = false;
+            self.begin_log_filter();
             return;
         }
 
@@ -1214,6 +1251,7 @@ impl App {
             self.dragging_divider = false;
             self.dragging_horizontal_divider = false;
             self.resource_scroll_drag = None;
+            self.rail_drag = None;
             return;
         }
 
@@ -1250,7 +1288,13 @@ impl App {
         let Some(geom) = self.geometry else {
             return;
         };
+        if self.handle_helper_click(mouse) {
+            return;
+        }
         if self.handle_resource_scrollbar_mouse(mouse, geom) {
+            return;
+        }
+        if self.handle_scroll_rail_mouse(mouse) {
             return;
         }
 
@@ -1312,12 +1356,19 @@ impl App {
         let Some(pane) = geom.pane_at(col, row) else {
             return;
         };
-        self.focused_pane = pane;
-        self.filter_editing = false;
-
         let Some(pane_rect) = geom.pane_rect(pane) else {
             return;
         };
+        // The card header (top border row) is the zoom affordance: clicking it
+        // focuses the card and toggles zoom, mirroring the `z` shortcut.
+        if row == pane_rect.y {
+            self.focused_pane = pane;
+            self.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
+            return;
+        }
+        self.focused_pane = pane;
+        self.filter_editing = false;
+
         let content_rect = inner(pane_rect);
         if col < content_rect.x
             || col >= content_rect.x.saturating_add(content_rect.width)
@@ -1327,7 +1378,6 @@ impl App {
             return;
         }
         let rel_row = (row - content_rect.y) as usize;
-        let rel_col = col - content_rect.x;
 
         match pane {
             PaneId::Explorer => {
@@ -1354,16 +1404,21 @@ impl App {
                 }
             }
             PaneId::LogsInspector => {
-                // First inner row is the internal Tab Bar: [Logs] [Env] [Inspect/Mounts].
-                if rel_row == 0 {
-                    let third = (content_rect.width / 3).max(1);
-                    let tab = if rel_col < third {
-                        InspectorTab::Logs
-                    } else if rel_col < third.saturating_mul(2) {
-                        InspectorTab::Env
-                    } else {
-                        InspectorTab::InspectMounts
-                    };
+                let pos = (col, row).into();
+                if self.hits.filter.is_some_and(|rect| rect.contains(pos)) {
+                    self.begin_log_filter();
+                    return;
+                }
+                // Tab bar targets are recorded by the renderer, so icons and
+                // counters cannot shift the clickable regions out of alignment.
+                if let Some(tab) = self
+                    .hits
+                    .tabs
+                    .iter()
+                    .rev()
+                    .find(|(rect, _)| rect.contains(pos))
+                    .map(|(_, tab)| *tab)
+                {
                     self.inspector_tab = tab;
                     self.geometry_valid = false;
                 }
@@ -1385,12 +1440,124 @@ impl App {
         }
     }
 
-    /// Marks layout geometry invalid on terminal resize and propagates live PTY
-    /// dimensions when `Modal::PtyBash` is open.
+    /// Opens the live log filter editor. Ctrl+F, `/`, the helper chip, and the
+    /// rendered `Filter` affordance all share this path.
+    fn begin_log_filter(&mut self) {
+        self.focused_pane = PaneId::LogsInspector;
+        self.filter_editing = true;
+        self.geometry_valid = false;
+    }
+
+    /// Executes the shortcut whose chip was clicked in the helper bar.
+    fn handle_helper_click(&mut self, mouse: MouseEvent) -> bool {
+        if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            return false;
+        }
+        let pos = (mouse.column, mouse.row).into();
+        let Some(action) = self
+            .hits
+            .helper
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect.contains(pos))
+            .map(|(_, action)| *action)
+        else {
+            return false;
+        };
+        self.handle_key(action);
+        true
+    }
+
+    /// Drags or pages the scrollbar rail recorded by the renderer for a card list.
+    fn handle_scroll_rail_mouse(&mut self, mouse: MouseEvent) -> bool {
+        match mouse.kind {
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let Some((target, grab_offset)) = self.rail_drag else {
+                    return false;
+                };
+                let Some(info) = self
+                    .hits
+                    .rails
+                    .iter()
+                    .find(|info| info.target == target)
+                    .copied()
+                else {
+                    self.rail_drag = None;
+                    return true;
+                };
+                let Some(metrics) = scrollbar::compute_metrics(
+                    info.rail.height,
+                    info.total,
+                    info.view,
+                    info.offset,
+                ) else {
+                    return true;
+                };
+                let pointer = i32::from(mouse.row) - i32::from(info.rail.y);
+                let offset = scrollbar::offset_from_drag(metrics, pointer, grab_offset);
+                self.set_scroll_offset(target, offset);
+                true
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                let pos = (mouse.column, mouse.row).into();
+                let Some(info) = self
+                    .hits
+                    .rails
+                    .iter()
+                    .rev()
+                    .find(|info| info.rail.contains(pos))
+                    .copied()
+                else {
+                    return false;
+                };
+                let Some(metrics) = scrollbar::compute_metrics(
+                    info.rail.height,
+                    info.total,
+                    info.view,
+                    info.offset,
+                ) else {
+                    return true;
+                };
+                match scrollbar::hit_test(metrics, mouse.row.saturating_sub(info.rail.y)) {
+                    ScrollbarHit::OnThumb { grab_offset } => {
+                        self.rail_drag = Some((info.target, grab_offset));
+                    }
+                    ScrollbarHit::BeforeThumb => {
+                        self.set_scroll_offset(info.target, info.offset.saturating_sub(info.view))
+                    }
+                    ScrollbarHit::AfterThumb => self.set_scroll_offset(
+                        info.target,
+                        info.offset
+                            .saturating_add(info.view)
+                            .min(metrics.max_offset),
+                    ),
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn set_scroll_offset(&mut self, target: ScrollTarget, offset: usize) {
+        match target {
+            ScrollTarget::Explorer => self.explorer_scroll = offset,
+            ScrollTarget::Logs => {
+                self.logs.follow_tail = false;
+                self.logs.scroll_top = offset;
+            }
+            ScrollTarget::Env => self.env_scroll = offset,
+            ScrollTarget::Inspect => self.inspect_scroll = offset,
+            ScrollTarget::Images => self.image_scroll = offset,
+            ScrollTarget::Tasks => self.task_scroll = offset,
+            ScrollTarget::ContextList => self.networks_scroll = offset,
+        }
+    }
+
     pub fn handle_resize(&mut self, width: u16, height: u16) {
         self.terminal_size = Rect::new(0, 0, width, height);
         self.geometry_valid = false;
         self.resource_scroll_drag = None;
+        self.rail_drag = None;
         self.reconcile_resource_detail();
 
         if let Modal::PtyBash { container_id } = &self.modal {
@@ -3195,6 +3362,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use tokio::sync::mpsc;
     mod dialog_mouse;
+    mod mouse_parity;
     mod quit;
     mod resources;
 

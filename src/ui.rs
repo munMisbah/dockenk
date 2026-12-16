@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -23,7 +24,10 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, AppearanceDraft, ConfirmDialog, DestructiveKind, Modal, TargetId};
+use crate::app::{
+    App, AppearanceDraft, ConfirmDialog, DestructiveKind, Modal, RenderHits, ScrollRail,
+    ScrollTarget, TargetId,
+};
 use crate::chrome::{
     AppearanceControls, ComposeMenuGeometry, InspectorTab, LayoutMode, PaneId, PullImageGeometry,
     appearance_control_rects, appearance_modal_rect, compose_menu_geometry, compute_bento_geometry,
@@ -63,6 +67,7 @@ const ASCII_BORDER: border::Set = border::Set {
 /// hit-testing matches the exact rectangles rendered in this frame.
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
+    let mut hits = RenderHits::default();
     let geom = compute_bento_geometry(area, app.ratios, app.focused_pane, app.zoomed_pane);
     app.geometry = Some(geom);
     app.geometry_valid = true;
@@ -76,6 +81,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     );
 
     if geom.mode == LayoutMode::TooSmall {
+        app.hits = RenderHits::default();
         draw_too_small_guard(frame, area, &theme, icons);
         draw_active_modal(frame, area, app);
         return;
@@ -86,7 +92,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     if let Some(rect) = geom.explorer {
-        draw_explorer_card(frame, rect, app);
+        draw_explorer_card(frame, rect, app, &mut hits);
     }
     if let Some(div) = geom.vertical_divider {
         draw_vertical_divider(frame, div, app);
@@ -95,22 +101,23 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_live_stats_card(frame, rect, app);
     }
     if let Some(rect) = geom.logs_inspector {
-        draw_logs_inspector_card(frame, rect, app);
+        draw_logs_inspector_card(frame, rect, app, &mut hits);
     }
     if let Some(rect) = geom.images {
-        draw_images_card(frame, rect, app);
+        draw_images_card(frame, rect, app, &mut hits);
     }
     if let Some(rect) = geom.networks_mounts {
-        draw_networks_mounts_card(frame, rect, app);
+        draw_networks_mounts_card(frame, rect, app, &mut hits);
     }
     if let Some(rect) = geom.tasks_pulling {
-        draw_tasks_pulling_card(frame, rect, app);
+        draw_tasks_pulling_card(frame, rect, app, &mut hits);
     }
 
     draw_status_dock(frame, geom.status, geom.mode == LayoutMode::FullBento, app);
     if let Some(helper_rect) = geom.helper {
-        draw_helper_bar(frame, helper_rect, app);
+        draw_helper_bar(frame, helper_rect, app, &mut hits);
     }
+    app.hits = hits;
 
     draw_active_modal(frame, area, app);
 }
@@ -616,7 +623,7 @@ fn draw_vertical_divider(frame: &mut Frame, div: Rect, app: &App) {
 // Card 1: Explorer (Compose Projects & Containers Tree)
 // ---------------------------------------------------------------------------
 
-fn draw_explorer_card(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_explorer_card(frame: &mut Frame, area: Rect, app: &App, hits: &mut RenderHits) {
     let theme = &app.theme;
     let icons = app.options.icons;
     let focused = app.focused_pane == PaneId::Explorer;
@@ -635,6 +642,17 @@ fn draw_explorer_card(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
     let (rows_rect, rail_opt) = scroll_rows(inside);
+    if let Some(rail) = rail_opt {
+        let view = usize::from(rows_rect.height);
+        let total = app.explorer_items.len();
+        hits.rails.push(ScrollRail {
+            target: ScrollTarget::Explorer,
+            rail,
+            total,
+            view,
+            offset: app.explorer_scroll.min(total.saturating_sub(view)),
+        });
+    }
     let buf = frame.buffer_mut();
     let base_style = Style::default().bg(theme.canvas).fg(theme.fg);
     fill_rect(buf, rows_rect, base_style);
@@ -1186,7 +1204,7 @@ fn draw_live_stats_card(frame: &mut Frame, area: Rect, app: &App) {
 // Card 3: Live Logs & Inspector (Logs / Env / Inspect/Mounts tabs)
 // ---------------------------------------------------------------------------
 
-fn draw_logs_inspector_card(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_logs_inspector_card(frame: &mut Frame, area: Rect, app: &App, hits: &mut RenderHits) {
     let theme = &app.theme;
     let icons = app.options.icons;
     let focused = app.focused_pane == PaneId::LogsInspector;
@@ -1245,7 +1263,19 @@ fn draw_logs_inspector_card(frame: &mut Frame, area: Rect, app: &App) {
     let visible_log_count = app.logs.visible_lines().len();
     let env_count = app.inspect.env_vars.len();
     let mut tx = inside.x + 1;
-    let tab_right = inside.right();
+    // Reserve the right edge of the tab row for the clickable filter affordance.
+    let filter_chip = if inside.height >= 3 && app.inspector_tab == InspectorTab::Logs {
+        let icon = theme::chrome_icon(ChromeIcon::Search, icons);
+        let label = format!("{icon} Filter ");
+        let width = UnicodeWidthStr::width(label.as_str()) as u16;
+        (inside.width > width.saturating_add(4)).then_some((width, label))
+    } else {
+        None
+    };
+    let tab_right = filter_chip
+        .as_ref()
+        .map(|(width, _)| inside.right().saturating_sub(width + 1))
+        .unwrap_or_else(|| inside.right());
 
     for tab in InspectorTab::ALL {
         let active = app.inspector_tab == tab;
@@ -1274,12 +1304,27 @@ fn draw_logs_inspector_card(frame: &mut Frame, area: Rect, app: &App) {
         } else {
             Style::default().bg(theme.canvas).fg(theme.muted)
         };
+        let start = tx;
         let avail = tab_right.saturating_sub(tx) as usize;
         if avail == 0 {
             break;
         }
-        tx += write_clipped(buf, tx, tab_y, avail, &text, style);
-        tx = tx.saturating_add(1).min(tab_right);
+        let written = write_clipped(buf, tx, tab_y, avail, &text, style);
+        let end = start.saturating_add(written);
+        if end > start {
+            hits.tabs
+                .push((Rect::new(start, tab_y, end - start, 1), tab));
+        }
+        tx = end.saturating_add(1).min(tab_right);
+    }
+    if let Some((width, label)) = filter_chip {
+        let fx = inside.right().saturating_sub(width);
+        let style =
+            Style::default()
+                .bg(theme.canvas)
+                .fg(if focused { theme.accent } else { theme.muted });
+        write_clipped(buf, fx, tab_y, usize::from(width), &label, style);
+        hits.filter = Some(Rect::new(fx, tab_y, width, 1));
     }
 
     let mut content_y = inside.y + 1;
@@ -1319,9 +1364,11 @@ fn draw_logs_inspector_card(frame: &mut Frame, area: Rect, app: &App) {
     let (rows_rect, rail_opt) = scroll_rows(body_area);
 
     match app.inspector_tab {
-        InspectorTab::Logs => draw_logs_tab(buf, rows_rect, rail_opt, app, focused),
-        InspectorTab::Env => draw_env_tab(buf, rows_rect, rail_opt, app, focused),
-        InspectorTab::InspectMounts => draw_inspect_tab(buf, rows_rect, rail_opt, app, focused),
+        InspectorTab::Logs => draw_logs_tab(buf, rows_rect, rail_opt, app, focused, hits),
+        InspectorTab::Env => draw_env_tab(buf, rows_rect, rail_opt, app, focused, hits),
+        InspectorTab::InspectMounts => {
+            draw_inspect_tab(buf, rows_rect, rail_opt, app, focused, hits)
+        }
     }
 }
 
@@ -1331,6 +1378,7 @@ fn draw_logs_tab(
     rail_opt: Option<Rect>,
     app: &App,
     focused: bool,
+    hits: &mut RenderHits,
 ) {
     let theme = &app.theme;
     let icons = app.options.icons;
@@ -1383,6 +1431,13 @@ fn draw_logs_tab(
         }
 
         if let Some(rail) = rail_opt {
+            hits.rails.push(ScrollRail {
+                target: ScrollTarget::Logs,
+                rail,
+                total,
+                view: view_h,
+                offset: start,
+            });
             scrollbar::render_vertical(buf, rail, total, view_h, start, focused, theme, icons);
         }
         return;
@@ -1529,6 +1584,7 @@ fn draw_env_tab(
     rail_opt: Option<Rect>,
     app: &App,
     focused: bool,
+    hits: &mut RenderHits,
 ) {
     let theme = &app.theme;
     let icons = app.options.icons;
@@ -1617,6 +1673,13 @@ fn draw_env_tab(
         }
 
         if let Some(rail) = rail_opt {
+            hits.rails.push(ScrollRail {
+                target: ScrollTarget::Env,
+                rail,
+                total,
+                view: view_h,
+                offset: top,
+            });
             scrollbar::render_vertical(buf, rail, total, view_h, top, focused, theme, icons);
         }
         return;
@@ -1633,6 +1696,7 @@ fn draw_inspect_tab(
     rail_opt: Option<Rect>,
     app: &App,
     focused: bool,
+    hits: &mut RenderHits,
 ) {
     let theme = &app.theme;
     let icons = app.options.icons;
@@ -1702,6 +1766,13 @@ fn draw_inspect_tab(
         }
 
         if let Some(rail) = rail_opt {
+            hits.rails.push(ScrollRail {
+                target: ScrollTarget::Inspect,
+                rail,
+                total,
+                view: view_h,
+                offset: top,
+            });
             scrollbar::render_vertical(buf, rail, total, view_h, top, focused, theme, icons);
         }
         return;
@@ -1767,7 +1838,7 @@ fn render_json_colored_line(
 // Card 4: Images
 // ---------------------------------------------------------------------------
 
-fn draw_images_card(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_images_card(frame: &mut Frame, area: Rect, app: &App, hits: &mut RenderHits) {
     let theme = &app.theme;
     let icons = app.options.icons;
     let focused = app.focused_pane == PaneId::Images;
@@ -1786,12 +1857,20 @@ fn draw_images_card(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
     let (rows_rect, rail_opt) = scroll_rows(inside);
+    let total = app.images.len();
+    let view_h = usize::from(rows_rect.height);
+    if let Some(rail) = rail_opt {
+        hits.rails.push(ScrollRail {
+            target: ScrollTarget::Images,
+            rail,
+            total,
+            view: view_h,
+            offset: app.image_scroll.min(total.saturating_sub(view_h)),
+        });
+    }
     let buf = frame.buffer_mut();
     let base = Style::default().bg(theme.canvas).fg(theme.fg);
     fill_rect(buf, rows_rect, base);
-
-    let total = app.images.len();
-    let view_h = usize::from(rows_rect.height);
 
     if total == 0 {
         write_clipped(
@@ -1922,7 +2001,7 @@ fn draw_images_card(frame: &mut Frame, area: Rect, app: &App) {
 // Card 5: Networks & Mounts
 // ---------------------------------------------------------------------------
 
-fn draw_networks_mounts_card(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_networks_mounts_card(frame: &mut Frame, area: Rect, app: &App, hits: &mut RenderHits) {
     let theme = &app.theme;
     let icons = app.options.icons;
     let focused = app.focused_pane == PaneId::NetworksMounts;
@@ -2005,6 +2084,15 @@ fn draw_networks_mounts_card(frame: &mut Frame, area: Rect, app: &App) {
 
     let total = rows.len();
     let view_h = usize::from(rows_rect.height);
+    if let Some(rail) = rail_opt {
+        hits.rails.push(ScrollRail {
+            target: ScrollTarget::ContextList,
+            rail,
+            total,
+            view: view_h,
+            offset: app.networks_scroll.min(total.saturating_sub(view_h)),
+        });
+    }
 
     if total == 0 {
         write_clipped(
@@ -2149,7 +2237,7 @@ fn draw_networks_mounts_card(frame: &mut Frame, area: Rect, app: &App) {
 // Card 6: Tasks & Pulling
 // ---------------------------------------------------------------------------
 
-fn draw_tasks_pulling_card(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_tasks_pulling_card(frame: &mut Frame, area: Rect, app: &App, hits: &mut RenderHits) {
     let theme = &app.theme;
     let icons = app.options.icons;
     let focused = app.focused_pane == PaneId::TasksPulling;
@@ -2190,6 +2278,16 @@ fn draw_tasks_pulling_card(frame: &mut Frame, area: Rect, app: &App) {
 
     let (rows_rect, rail_opt) = scroll_rows(tasks_area);
     let view_h = usize::from(rows_rect.height);
+    if let Some(rail) = rail_opt {
+        let total = app.tasks.len();
+        hits.rails.push(ScrollRail {
+            target: ScrollTarget::Tasks,
+            rail,
+            total,
+            view: view_h,
+            offset: app.task_scroll.min(total.saturating_sub(view_h)),
+        });
+    }
 
     if app.tasks.is_empty() {
         let msg = fit_str_with_ellipsis(
@@ -2493,7 +2591,30 @@ fn draw_status_dock(frame: &mut Frame, area: Rect, framed: bool, app: &App) {
     }
 }
 
-fn draw_helper_bar(frame: &mut Frame, area: Rect, app: &App) {
+/// Shortcut chip emitted by the helper bar; kept const-friendly so the chip
+/// tables stay static while mouse hits are recorded during rendering.
+#[derive(Clone, Copy)]
+enum QuickKey {
+    Char(char),
+    Ctrl(char),
+    Esc,
+    Enter,
+    F(u8),
+}
+
+impl QuickKey {
+    fn event(self) -> KeyEvent {
+        match self {
+            QuickKey::Char(c) => KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+            QuickKey::Ctrl(c) => KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL),
+            QuickKey::Esc => KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            QuickKey::Enter => KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            QuickKey::F(n) => KeyEvent::new(KeyCode::F(n), KeyModifiers::NONE),
+        }
+    }
+}
+
+fn draw_helper_bar(frame: &mut Frame, area: Rect, app: &App, hits: &mut RenderHits) {
     if area.is_empty() {
         return;
     }
@@ -2514,84 +2635,93 @@ fn draw_helper_bar(frame: &mut Frame, area: Rect, app: &App) {
         .add_modifier(Modifier::BOLD);
     let label_style = Style::default().bg(theme.canvas).fg(theme.fg);
 
-    let chips: &[(&str, &str)] = match &app.modal {
+    use QuickKey::{Char, Ctrl, Enter, Esc, F};
+    let chips: &[(&str, &str, Option<QuickKey>)] = match &app.modal {
         Modal::PtyBash { .. } => &[
-            ("[Ctrl+G]", "Hide Popup"),
-            ("[F1]", "Help"),
-            ("[Shift+PgUp/PgDn]", "Scrollback"),
-            ("[exit/Ctrl+D]", "Close Shell"),
+            ("[Ctrl+G]", "Hide Popup", Some(Ctrl('g'))),
+            ("[F1]", "Help", None),
+            ("[Shift+PgUp/PgDn]", "Scrollback", None),
+            ("[exit/Ctrl+D]", "Close Shell", None),
         ],
         Modal::ConfirmDestructive(_) => &[
-            ("[Tab/Arrows]", "Switch"),
-            ("[Enter]", "Select"),
-            ("[Esc]", "Cancel"),
+            ("[Tab/Arrows]", "Switch", None),
+            ("[Enter]", "Select", None),
+            ("[Esc]", "Cancel", Some(Esc)),
         ],
         Modal::Appearance(_) => &[
-            ("[Up/Down]", "Row"),
-            ("[Left/Right]", "Cycle"),
-            ("[Enter]", "Apply"),
-            ("[Esc]", "Cancel"),
+            ("[Up/Down]", "Row", None),
+            ("[Left/Right]", "Cycle", None),
+            ("[Enter]", "Apply", None),
+            ("[Esc]", "Cancel", Some(Esc)),
         ],
-        Modal::PullImage => &[("[Enter]", "Pull"), ("[Esc]", "Cancel")],
+        Modal::PullImage => &[("[Enter]", "Pull", None), ("[Esc]", "Cancel", Some(Esc))],
         Modal::ComposeMenu { .. } => &[
-            ("[Up/Down]", "Action"),
-            ("[Enter]", "Run"),
-            ("[Esc]", "Close"),
+            ("[Up/Down]", "Action", None),
+            ("[Enter]", "Run", None),
+            ("[Esc]", "Close", Some(Esc)),
         ],
-        Modal::Help => &[("[Up/Down/PgUp/PgDn]", "Scroll"), ("[Esc/F1]", "Back")],
+        Modal::Help => &[
+            ("[Up/Down/PgUp/PgDn]", "Scroll", None),
+            ("[Esc/F1]", "Back", Some(Esc)),
+        ],
         Modal::ResourceDetail { .. } => &[
-            ("[Up/Down/PgUp/PgDn]", "Scroll"),
-            ("[Left/Right]", "Long values"),
-            ("[F5]", "Refresh"),
-            ("[Esc]", "Close"),
+            ("[Up/Down/PgUp/PgDn]", "Scroll", None),
+            ("[Left/Right]", "Long values", None),
+            ("[F5]", "Refresh", Some(F(5))),
+            ("[Esc]", "Close", Some(Esc)),
         ],
         Modal::None => match app.focused_pane {
+            PaneId::Explorer => &[
+                ("[s]", "Start", Some(Char('s'))),
+                ("[x]", "Stop", Some(Char('x'))),
+                ("[r]", "Restart", Some(Char('r'))),
+                ("[d]", "Remove", Some(Char('d'))),
+                ("[b]", "Bash", Some(Char('b'))),
+                ("[c]", "Compose", Some(Char('c'))),
+                ("[p]", "Pull", Some(Char('p'))),
+                ("[z]", "Zoom", Some(Char('z'))),
+                ("[F1]", "All", Some(F(1))),
+                ("[Ctrl+Q]", "Quit", Some(Ctrl('q'))),
+            ],
             PaneId::LogsInspector => &[
-                ("[F1]", "All"),
-                ("[Ctrl+Q]", "Quit"),
-                ("[F10]", "Pane"),
-                ("[ / ]", "Tab"),
-                ("[f]", "Follow"),
-                ("[j]", "JSON"),
-                ("[/]", "Filter"),
-                ("[m]", "Mask Env"),
-                ("[z]", "Zoom"),
+                ("[F1]", "All", Some(F(1))),
+                ("[Ctrl+Q]", "Quit", Some(Ctrl('q'))),
+                ("[ / ]", "Tab", Some(Char(']'))),
+                ("[f]", "Follow", Some(Char('f'))),
+                ("[j]", "JSON", Some(Char('j'))),
+                ("[/]", "Filter", Some(Char('/'))),
+                ("[m]", "Mask", Some(Char('m'))),
+                ("[z]", "Zoom", Some(Char('z'))),
             ],
             PaneId::Images => &[
-                ("[F1]", "All"),
-                ("[Ctrl+Q]", "Quit"),
-                ("[F10]", "Pane"),
-                ("[p]", "Pull"),
-                ("[d]", "Remove"),
-                ("[P]", "Prune"),
-                ("[z]", "Zoom"),
-                ("[Alt+P]", "Theme"),
+                ("[p]", "Pull", Some(Char('p'))),
+                ("[d]", "Remove", Some(Char('d'))),
+                ("[P]", "Prune", Some(Char('P'))),
+                ("[z]", "Zoom", Some(Char('z'))),
+                ("[F1]", "All", Some(F(1))),
+                ("[Ctrl+Q]", "Quit", Some(Ctrl('q'))),
+                ("[F10]", "Pane", Some(F(10))),
             ],
             PaneId::NetworksMounts => &[
-                ("[F1]", "All"),
-                ("[Ctrl+Q]", "Quit"),
-                ("[ / ]", "Tab"),
-                ("[Enter]", "Detail"),
-                ("[F5]", "Refresh"),
-                ("[z]", "Zoom"),
+                ("[F1]", "All", Some(F(1))),
+                ("[Ctrl+Q]", "Quit", Some(Ctrl('q'))),
+                ("[ / ]", "Tab", Some(Char(']'))),
+                ("[Enter]", "Detail", Some(Enter)),
+                ("[F5]", "Refresh", Some(F(5))),
+                ("[z]", "Zoom", Some(Char('z'))),
             ],
-            _ => &[
-                ("[F1]", "All"),
-                ("[Ctrl+Q]", "Quit"),
-                ("[F10]", "Pane"),
-                ("[s/x/r]", "Start/Stop/Restart"),
-                ("[b]", "Bash"),
-                ("[c]", "Compose"),
-                ("[p]", "Pull"),
-                ("[z]", "Zoom"),
-                ("[Alt+P]", "Theme"),
+            PaneId::LiveStats | PaneId::TasksPulling => &[
+                ("[F1]", "All", Some(F(1))),
+                ("[Ctrl+Q]", "Quit", Some(Ctrl('q'))),
+                ("[F10]", "Pane", Some(F(10))),
+                ("[z]", "Zoom", Some(Char('z'))),
             ],
         },
     };
 
     let mut x = area.x + 1;
     let right = area.right();
-    for (i, (key, label)) in chips.iter().enumerate() {
+    for (i, (key, label, action)) in chips.iter().enumerate() {
         let sep_w = if i > 0 {
             UnicodeWidthStr::width(sep)
         } else {
@@ -2604,6 +2734,7 @@ fn draw_helper_bar(frame: &mut Frame, area: Rect, app: &App) {
         if i > 0 {
             x += write_clipped(buf, x, area.y, sep_w, sep, base);
         }
+        let start = x;
         x += write_clipped(buf, x, area.y, UnicodeWidthStr::width(*key), key, key_style);
         x += write_clipped(buf, x, area.y, 1, " ", base);
         x += write_clipped(
@@ -2614,6 +2745,10 @@ fn draw_helper_bar(frame: &mut Frame, area: Rect, app: &App) {
             label,
             label_style,
         );
+        if let Some(action) = action {
+            hits.helper
+                .push((Rect::new(start, area.y, chip_w as u16, 1), action.event()));
+        }
     }
 }
 

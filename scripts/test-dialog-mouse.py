@@ -250,6 +250,31 @@ def pull_mouse(app, fixture):
     print("PASS Pull mouse: cursor mapping follows the scrolled input window and overflow gutters", flush=True)
 
 
+def mouse_parity(app):
+    x, y = app.locate("Explorer")
+    app.click(x, y)
+    app.until(b"[ZOOM: z to restore]")
+    app.click(x, y)
+    app.wait_for(
+        lambda: "[ZOOM: z to restore]" not in app.screen.text(),
+        "header click restored the Bento layout",
+    )
+    app.click_text("[p] Pull")
+    app.until(PULL_TITLE.encode())
+    app.send(b"\x1b")
+    closed(app, PULL_TITLE)
+    app.send(b"3")
+    app.until(b"Live Logs & Inspector")
+    app.click_text("Filter")
+    app.until(b"Filter: ")
+    app.send(b"\x1b")
+    app.wait_for(lambda: "Filter: " not in app.screen.text(), "filter editor closed")
+    print(
+        "PASS parity: card-header click toggles zoom; helper [p] Pull opens the dialog; filter chip opens the editor",
+        flush=True,
+    )
+
+
 def minimum_sizes(app, fixture):
     open_compose(app)
     old_run = app.locate("[ Run ]")
@@ -302,6 +327,7 @@ def main():
                 app.until(b"mousefixture")
                 compose_mouse(app, fixture)
                 pull_mouse(app, fixture)
+                mouse_parity(app)
                 minimum_sizes(app, fixture)
                 assert all(method == "GET" or (method == "POST" and urlsplit(path).path.endswith("/images/create")) for method, path in fixture.requests), fixture.requests
                 app.quit()

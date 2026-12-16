@@ -307,19 +307,20 @@ Seluruh aksi mouse memiliki padanan keyboard penuh dan memanipulasi state melalu
 | **Klik Baris Compose Stack di `Explorer`** | Memfokuskan `Explorer`, memilih baris stack, dan men-toggle expand/collapse (``/``) |
 | **Klik Baris Container di `Explorer`** | Memfokuskan `Explorer` dan menjadikan container tersebut target aktif untuk `Live Stats`, `Live Logs & Inspector`, dan `Networks & Mounts` |
 | **Klik Tab Internal di Kartu 3** | Mengaktifkan tab `Logs`, `Env`, atau `Inspect/Mounts` |
-| **Klik / Drag di Viewport `Logs` / `Inspector`** | Memfokuskan Kartu 3, menempatkan anchor seleksi baris/teks log, dan mendukung auto-scroll saat drag melewati tepi atas/bawah viewport |
+| **Klik di Viewport `Logs` / `Inspector`** | Memfokuskan Kartu 3 dan menggulung viewport; seleksi baris/teks log dengan anchor + auto-scroll saat drag **belum tersedia** |
 | **Mouse Wheel (Scroll Up/Down)** | Menggulung viewport kartu yang berada **tepat di bawah pointer mouse** (`Explorer`, `Logs/Inspector`, `Images`, `Networks & Mounts`, `Tasks`, atau scrollback `Floating Terminal`) **tanpa mencuri fokus keyboard** dari kartu yang sedang aktif |
-| **Shift + Mouse Wheel** | Menggulung viewport `Logs` / `Inspector` secara horizontal |
-| **Klik Track Scrollbar** | Melakukan `PageUp` / `PageDown` (atau page left/right pada scrollbar horizontal) pada kartu terkait tanpa memindahkan fokus |
+| **Shift + Mouse Wheel** | Menggulung viewport `Logs` / `Inspector` secara horizontal saat terminal mengirim event scroll horizontal |
+| **Klik Track Scrollbar** | Melakukan `PageUp` / `PageDown` pada kartu terkait tanpa memindahkan fokus; scrollbar horizontal belum tersedia |
 | **Drag Thumb Scrollbar** | Menggeser viewport kartu asal secara proporsional; capture drag tetap dipertahankan meskipun pointer keluar dari jalur track hingga tombol mouse dilepas |
 | **Drag Grip Vertikal `⋮` / Border Atas Baris Bawah** | Mengubah lebar kolom kiri (`Explorer` + `Images`) dalam rentang `22..=50` kolom, atau mengubah tinggi baris kartu bawah dalam rentang `5..=14` baris |
+| **Klik Header Kartu (baris judul)** | Memfokuskan kartu lalu men-toggle **Zoom** (`z`), termasuk membatalkan zoom saat judul `[ZOOM: z to restore]` diklik |
 | **Klik Chip di Baris `Helper` / Tombol Dialog** | Menjalankan aksi shortcut terkait (hanya chip/tombol yang terlihat utuh yang mendaftarkan hit region) |
 
 ### 6.2 Kontrak Scrollbar Internal 1-Sel
 
 Mewarisi presisi scrollbar Notefart:
 - Scrollbar vertikal menempati **1 kolom paling kanan di dalam frame kartu** (bukan menimpa garis border kanan).
-- Scrollbar horizontal pada `Live Logs & Inspector` menempati **1 baris paling bawah di dalam frame** di sebelah kanan gutter nomor baris.
+- Scrollbar horizontal pada `Live Logs & Inspector` **belum tersedia** (target); pergeseran horizontal saat ini hanya lewat `Shift+wheel`/event scroll horizontal.
 - Jalur rail tetap dicadangkan ketika konten muat agar teks tidak melompat saat jumlah log bertambah; track yang tidak overflow tidak menerbitkan hit klik/drag.
 - Representasi karakter:
   - **Thumb (bagian aktif):** `█` (`#` pada `IconMode::Ascii` atau `ColorMode::None`), berwarna `accent` saat di-drag atau kartu fokus, dan `muted` saat kartu nonaktif. Minimum panjang thumb adalah **1 sel**, dengan minimum panjang track interaktif **2 sel**.
@@ -359,8 +360,9 @@ Menekan `Alt+P` dari kartu Bento mana pun membuka modal **Appearance** (minimum 
 
 ## 7. Katalog Lengkap Shortcut Runtime
 
-Helper bar di bagian paling bawah (`1 baris`) selalu memprioritaskan chip inti yang muat pada lebar 80 kolom:
-`[F1] All · [Ctrl+Q] Quit · [F10] Pane · [Enter] Start/Stop · [b] Bash · [c] Compose · [p] Pull`
+Helper bar di bagian paling bawah (`1 baris`) selalu memprioritaskan chip inti yang muat pada lebar 80 kolom. Urutan chip sengaja menaruh aksi operasional lebih dulu agar tetap terlihat pada terminal sempit:
+`[s] Start · [x] Stop · [r] Restart · [d] Remove · [b] Bash · [c] Compose · [p] Pull · [z] Zoom · [F1] All · [Ctrl+Q] Quit`
+Chip yang tidak muat utuh tidak dirender dan tidak mendaftarkan hit region, sehingga klik hanya berlaku pada chip yang benar-benar terlihat.
 Seluruh shortcut lengkap di bawah ini dikelompokkan secara identik pada modal **`F1` (Help)** dan output CLI `donk --help`:
 
 ### 7.1 Navigasi Global & Manajemen Panel Bento
