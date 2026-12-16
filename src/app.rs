@@ -630,9 +630,10 @@ impl App {
                 network_name: "dockenk_net".to_string(),
                 driver: "bridge".to_string(),
                 ipv4: "172.22.0.4/16".to_string(),
+                ipv6: String::new(),
                 gateway: "172.22.0.1".to_string(),
                 mac: "02:42:ac:16:00:04".to_string(),
-                ports: vec!["0.0.0.0:8080->80/tcp".to_string()],
+                dns_names: vec!["api-gateway".to_string()],
             }],
             mounts: vec![
                 MountPointInfo {
@@ -648,10 +649,15 @@ impl App {
                     rw: true,
                 },
             ],
+            ports: vec!["0.0.0.0:8080->80/tcp".to_string()],
             command: "nginx -g daemon off;".to_string(),
             image_id: "sha256:6b7df2a1c901".to_string(),
+            working_dir: "/etc/nginx".to_string(),
+            user: "nginx".to_string(),
+            privileged: false,
+            added_capabilities: vec!["NET_BIND_SERVICE".to_string()],
+            healthcheck: "CMD-SHELL curl -f http://localhost/ || exit 1".to_string(),
             restart_policy: "unless-stopped".to_string(),
-            raw_json_pretty: "{\n  \"Id\": \"c8f92a1b4e1099a1\",\n  \"Name\": \"/api-gateway\",\n  \"State\": {\n    \"Status\": \"running\",\n    \"Running\": true\n  }\n}".to_string(),
         };
 
         self.images = vec![
@@ -1676,6 +1682,80 @@ impl App {
             .collect()
     }
 
+    /// Structured Inspect/Mounts lines (already sanitized) for the active container.
+    ///
+    /// The renderer, scroll math, and End/Home navigation all read this list so the
+    /// displayed rows and the scroll bounds cannot drift apart.
+    pub fn inspect_lines(&self) -> Vec<String> {
+        let detail = &self.inspect;
+        if detail.container_id.is_empty() {
+            return Vec::new();
+        }
+        let mut lines = vec![
+            format!("Container  : {}", detail.container_id),
+            format!("Image      : {}", detail.image_id),
+            format!("Command    : {}", detail.command),
+            format!("WorkingDir : {}", detail.working_dir),
+            format!("User       : {}", detail.user),
+            format!("Restart    : {}", detail.restart_policy),
+            format!(
+                "Privileged : {}",
+                if detail.privileged { "yes" } else { "no" }
+            ),
+            format!(
+                "CapAdd     : {}",
+                if detail.added_capabilities.is_empty() {
+                    "none".to_string()
+                } else {
+                    detail.added_capabilities.join(",")
+                }
+            ),
+            format!("Health     : {}", detail.healthcheck),
+        ];
+        if !detail.ports.is_empty() {
+            lines.push("Ports:".to_string());
+            for port in &detail.ports {
+                lines.push(format!("  {port}"));
+            }
+        }
+        if !detail.networks.is_empty() {
+            lines.push("Networks:".to_string());
+            for net in &detail.networks {
+                let mut text = net.network_name.clone();
+                if !net.ipv4.is_empty() {
+                    text.push_str(&format!(" ipv4={}", net.ipv4));
+                }
+                if !net.ipv6.is_empty() {
+                    text.push_str(&format!(" ipv6={}", net.ipv6));
+                }
+                if !net.dns_names.is_empty() {
+                    text.push_str(&format!(" dns={}", net.dns_names.join(",")));
+                }
+                lines.push(format!("  {text}"));
+            }
+        }
+        if !detail.mounts.is_empty() {
+            lines.push("Mounts:".to_string());
+            for mount in &detail.mounts {
+                lines.push(format!(
+                    "  [{}] {} -> {} ({})",
+                    mount.kind,
+                    mount.source,
+                    mount.destination,
+                    if mount.rw { "rw" } else { "ro" }
+                ));
+            }
+        }
+        let query = self.logs.filter_query.to_ascii_lowercase();
+        if !query.is_empty() {
+            lines.retain(|line| line.to_ascii_lowercase().contains(&query));
+        }
+        lines
+            .into_iter()
+            .map(|line| sanitize_untrusted_text(&line))
+            .collect()
+    }
+
     /// Queues the clipboard payload; the TUI loop emits it as OSC 52 after the frame.
     pub fn take_clipboard_request(&mut self) -> Option<String> {
         self.clipboard_request.take()
@@ -2677,7 +2757,7 @@ impl App {
                     self.move_env_selection(0);
                 }
                 InspectorTab::InspectMounts => {
-                    let lines = self.inspect.raw_json_pretty.lines().count();
+                    let lines = self.inspect_lines().len();
                     self.inspect_scroll = lines.saturating_sub(1);
                 }
             },
@@ -3397,7 +3477,7 @@ impl App {
                     }
                 }
                 InspectorTab::Env => {
-                    let max_off = self.inspect.env_vars.len().saturating_sub(view_h);
+                    let max_off = self.filtered_env_entries().len().saturating_sub(view_h);
                     if delta < 0 {
                         self.env_scroll = self.env_scroll.min(max_off).saturating_sub(step);
                     } else {
@@ -3405,12 +3485,7 @@ impl App {
                     }
                 }
                 InspectorTab::InspectMounts => {
-                    let max_off = self
-                        .inspect
-                        .raw_json_pretty
-                        .lines()
-                        .count()
-                        .saturating_sub(view_h);
+                    let max_off = self.inspect_lines().len().saturating_sub(view_h);
                     if delta < 0 {
                         self.inspect_scroll = self.inspect_scroll.min(max_off).saturating_sub(step);
                     } else {

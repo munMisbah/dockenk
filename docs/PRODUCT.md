@@ -83,7 +83,7 @@ Menggabungkan pemantauan log dan pemeriksaan konfigurasi mendalam dalam tiga tab
 2. **Tab `Env` (Environment Variables):**
    - Menampilkan tabel `KEY = VALUE` yang sudah diurutkan dan disanitasi, lengkap dengan pencarian cepat dan salin baris terpilih ke clipboard terminal via OSC 52 (`y`), tanpa perlu mencari di dalam JSON mentah.
 3. **Tab `Inspect/Mounts` (Structured Container Metadata):**
-   - Menyajikan ringkasan terstruktur dari metadata penting container: Container ID, Image SHA, Command/Entrypoint, WorkingDir, RestartPolicy, User, Capabilities/Privileged flag, Healthcheck command, serta daftar detail Mounts (`Bind`, `Volume`, `tmpfs`) beserta mode `RW`/`RO`.
+   - Menyajikan ringkasan terstruktur dari metadata penting container: Container ID, Image, Command/Entrypoint, WorkingDir, RestartPolicy, User, added Capabilities/Privileged flag, Healthcheck command, daftar port, ringkasan network (IPv4/IPv6/DNS), serta detail Mounts (`Bind`, `Volume`, `tmpfs`) beserta mode `RW`/`RO`.
 
 ### 2.4 Kartu `[4]` Images (Local Image Registry)
 

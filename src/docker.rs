@@ -50,9 +50,10 @@ pub struct NetworkAttachment {
     pub network_name: String,
     pub driver: String,
     pub ipv4: String,
+    pub ipv6: String,
     pub gateway: String,
     pub mac: String,
-    pub ports: Vec<String>,
+    pub dns_names: Vec<String>,
 }
 
 /// Volume or bind mount metadata displayed in `[5] Networks & Mounts` and `Inspect/Mounts`.
@@ -79,10 +80,15 @@ pub struct ContainerInspectDetail {
     pub env_vars: Vec<EnvVarEntry>,
     pub networks: Vec<NetworkAttachment>,
     pub mounts: Vec<MountPointInfo>,
+    pub ports: Vec<String>,
     pub command: String,
     pub image_id: String,
+    pub working_dir: String,
+    pub user: String,
+    pub privileged: bool,
+    pub added_capabilities: Vec<String>,
+    pub healthcheck: String,
     pub restart_policy: String,
-    pub raw_json_pretty: String,
 }
 
 /// Per-layer download/extract progress for image pulls in `[6] Tasks & Pulling`.
@@ -1143,11 +1149,22 @@ fn map_inspect_detail(
             map.iter()
                 .map(|(net_name, ep)| NetworkAttachment {
                     network_name: sanitize_untrusted_text(net_name),
-                    driver: "bridge".to_string(),
+                    driver: String::new(),
                     ipv4: sanitize_untrusted_text(ep.ip_address.as_deref().unwrap_or("")),
+                    ipv6: sanitize_untrusted_text(ep.global_ipv6_address.as_deref().unwrap_or("")),
                     gateway: sanitize_untrusted_text(ep.gateway.as_deref().unwrap_or("")),
                     mac: sanitize_untrusted_text(ep.mac_address.as_deref().unwrap_or("")),
-                    ports: ports_list.clone(),
+                    dns_names: ep
+                        .dns_names
+                        .as_ref()
+                        .or(ep.aliases.as_ref())
+                        .map(|names| {
+                            names
+                                .iter()
+                                .map(|name| sanitize_untrusted_text(name))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 })
                 .collect()
         })
@@ -1191,41 +1208,51 @@ fn map_inspect_detail(
         .map(|n| sanitize_untrusted_text(n.as_ref()))
         .unwrap_or_else(|| "no".to_string());
 
-    // Produce sanitized JSON with sensitive env values redacted for safe display in Inspect.
-    let raw_json_pretty = match serde_json::to_value(resp) {
-        Ok(mut val) => {
-            if let Some(env_arr) = val
-                .pointer_mut("/Config/Env")
-                .and_then(|v| v.as_array_mut())
-            {
-                for item in env_arr {
-                    if let Some(s) = item.as_str() {
-                        let parsed = parse_env_entry(s);
-                        if parsed.is_sensitive {
-                            *item = serde_json::Value::String(format!("{}=••••••••", parsed.key));
-                        }
-                    }
-                }
-            }
-            let pretty = serde_json::to_string_pretty(&val).unwrap_or_default();
-            pretty
-                .lines()
-                .map(sanitize_untrusted_text)
+    let config = resp.config.as_ref();
+    let working_dir =
+        sanitize_untrusted_text(config.and_then(|c| c.working_dir.as_deref()).unwrap_or(""));
+    let user = sanitize_untrusted_text(config.and_then(|c| c.user.as_deref()).unwrap_or(""));
+    let privileged = resp
+        .host_config
+        .as_ref()
+        .and_then(|hc| hc.privileged)
+        .unwrap_or(false);
+    let added_capabilities = resp
+        .host_config
+        .as_ref()
+        .and_then(|hc| hc.cap_add.as_ref())
+        .map(|caps| {
+            caps.iter()
+                .map(|cap| sanitize_untrusted_text(cap))
+                .collect()
+        })
+        .unwrap_or_default();
+    let healthcheck = config
+        .and_then(|c| c.healthcheck.as_ref())
+        .and_then(|hc| hc.test.as_ref())
+        .map(|test| {
+            test.iter()
+                .map(|part| sanitize_untrusted_text(part))
                 .collect::<Vec<_>>()
-                .join("\n")
-        }
-        Err(_) => String::new(),
-    };
+                .join(" ")
+        })
+        .filter(|text| !text.is_empty() && text != "NONE")
+        .unwrap_or_else(|| "none".to_string());
 
     ContainerInspectDetail {
         container_id: container_id.to_string(),
         env_vars,
         networks,
         mounts,
+        ports: ports_list,
         command,
         image_id,
+        working_dir,
+        user,
+        privileged,
+        added_capabilities,
+        healthcheck,
         restart_policy,
-        raw_json_pretty,
     }
 }
 

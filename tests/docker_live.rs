@@ -426,8 +426,8 @@ async fn selected_container_lifecycle_streams_and_inspector_match_daemon() -> Te
     assert!(
         !harness
             .app
-            .inspect
-            .raw_json_pretty
+            .inspect_lines()
+            .join("\n")
             .contains("live-fixture-not-a-credential")
     );
 

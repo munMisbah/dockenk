@@ -336,6 +336,17 @@ fn selected_container(app: &App) -> Option<&ContainerSummary> {
     app.containers.iter().find(|c| c.id == id)
 }
 
+/// Resolves the driver for a container attachment from the global inventory.
+fn resource_network_driver(app: &App, name: &str) -> String {
+    app.resources
+        .networks
+        .items
+        .iter()
+        .find(|network| network.name == name)
+        .map(|network| network.driver.clone())
+        .unwrap_or_default()
+}
+
 fn is_remote_unencrypted_host(host: &str) -> bool {
     let lower = host.trim().to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix("http://") {
@@ -1711,43 +1722,7 @@ fn draw_inspect_tab(
     let icons = app.options.icons;
     let view_h = usize::from(rows_rect.height);
 
-    let mut lines: Vec<String> = Vec::new();
-    if !app.inspect.raw_json_pretty.is_empty() {
-        for l in app.inspect.raw_json_pretty.lines() {
-            lines.push(sanitize_ui_cow(l).into_owned());
-        }
-    } else if !app.inspect.container_id.is_empty() {
-        lines.push(format!(
-            "Container: {}",
-            sanitize_ui_cow(&app.inspect.container_id)
-        ));
-        lines.push(format!(
-            "Image ID : {}",
-            sanitize_ui_cow(&app.inspect.image_id)
-        ));
-        lines.push(format!(
-            "Command  : {}",
-            sanitize_ui_cow(&app.inspect.command)
-        ));
-        lines.push(format!(
-            "Restart  : {}",
-            sanitize_ui_cow(&app.inspect.restart_policy)
-        ));
-        for m in &app.inspect.mounts {
-            lines.push(format!(
-                "Mount [{}] {} -> {} ({})",
-                sanitize_ui_cow(&m.kind),
-                sanitize_ui_cow(&m.source),
-                sanitize_ui_cow(&m.destination),
-                if m.rw { "rw" } else { "ro" }
-            ));
-        }
-    }
-
-    let query = app.logs.filter_query.to_ascii_lowercase();
-    if !query.is_empty() {
-        lines.retain(|l| l.to_ascii_lowercase().contains(&query));
-    }
+    let lines = app.inspect_lines();
 
     let total = lines.len();
     if total == 0 {
@@ -1771,7 +1746,7 @@ fn draw_inspect_tab(
             }
             let y = rows_rect.y + row_idx;
             let shifted = slice_from_col(&lines[idx], app.logs.horizontal_scroll);
-            render_json_colored_line(buf, rows_rect.x + 1, y, avail, shifted, theme);
+            render_inspect_line(buf, rows_rect.x + 1, y, avail, shifted, theme);
         }
 
         if let Some(rail) = rail_opt {
@@ -1813,7 +1788,6 @@ fn render_json_colored_line(
         .bg(theme.canvas)
         .fg(theme.syntax(SyntaxToken::Number));
 
-    // Simple structural split for `"key": value` lines
     let trimmed = line.trim_start();
     if trimmed.starts_with('"')
         && let Some(colon_pos) = line.find("\":")
@@ -1841,6 +1815,42 @@ fn render_json_colored_line(
     }
 
     write_clipped(buf, x, y, max_width, line, plain);
+}
+
+fn render_inspect_line(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    max_width: usize,
+    line: &str,
+    theme: &Theme,
+) {
+    let plain = Style::default()
+        .bg(theme.canvas)
+        .fg(theme.syntax(SyntaxToken::Plain));
+    let Some((key, value)) = line.split_once(" : ") else {
+        write_clipped(buf, x, y, max_width, line, plain);
+        return;
+    };
+    let key_style = Style::default()
+        .bg(theme.canvas)
+        .fg(theme.syntax(SyntaxToken::Function))
+        .add_modifier(Modifier::BOLD);
+    let label = format!("{key} : ");
+    let written = write_clipped(buf, x, y, max_width, &label, key_style);
+    let remaining = max_width.saturating_sub(written as usize);
+    if remaining > 0 {
+        write_clipped(
+            buf,
+            x + written,
+            y,
+            remaining,
+            value,
+            Style::default()
+                .bg(theme.canvas)
+                .fg(theme.syntax(SyntaxToken::String)),
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2048,7 +2058,9 @@ fn draw_networks_mounts_card(frame: &mut Frame, area: Rect, app: &App, hits: &mu
         },
         Ip {
             ip: String,
-            ports: String,
+        },
+        Port {
+            mapping: String,
         },
         Mount {
             kind: String,
@@ -2058,19 +2070,35 @@ fn draw_networks_mounts_card(frame: &mut Frame, area: Rect, app: &App, hits: &mu
     }
     let mut rows: Vec<NetMountRow> = Vec::new();
     for net in &app.inspect.networks {
+        let driver = if net.driver.is_empty() {
+            resource_network_driver(app, &net.network_name)
+        } else {
+            net.driver.clone()
+        };
         rows.push(NetMountRow::Net {
             name: sanitize_ui_cow(&net.network_name).into_owned(),
-            driver: sanitize_ui_cow(&net.driver).into_owned(),
+            driver: sanitize_ui_cow(&driver).into_owned(),
         });
-        let ports_joined = net
-            .ports
-            .iter()
-            .map(|p| sanitize_ui_cow(p).into_owned())
-            .collect::<Vec<_>>()
-            .join(", ");
-        rows.push(NetMountRow::Ip {
-            ip: sanitize_ui_cow(&net.ipv4).into_owned(),
-            ports: ports_joined,
+        let mut ip = sanitize_ui_cow(&net.ipv4).into_owned();
+        if !net.ipv6.is_empty() {
+            ip.push_str(" ipv6=");
+            ip.push_str(&sanitize_ui_cow(&net.ipv6));
+        }
+        if !net.dns_names.is_empty() {
+            let names = net
+                .dns_names
+                .iter()
+                .map(|name| sanitize_ui_cow(name).into_owned())
+                .collect::<Vec<_>>()
+                .join(",");
+            ip.push_str(" dns=");
+            ip.push_str(&names);
+        }
+        rows.push(NetMountRow::Ip { ip });
+    }
+    for mapping in &app.inspect.ports {
+        rows.push(NetMountRow::Port {
+            mapping: sanitize_ui_cow(mapping).into_owned(),
         });
     }
     for m in &app.inspect.mounts {
@@ -2156,7 +2184,7 @@ fn draw_networks_mounts_card(frame: &mut Frame, area: Rect, app: &App, hits: &mu
                             .fg(theme.syntax(SyntaxToken::Type)),
                     );
                 }
-                NetMountRow::Ip { ip, ports } => {
+                NetMountRow::Ip { ip } => {
                     x += write_clipped(
                         buf,
                         x,
@@ -2165,13 +2193,30 @@ fn draw_networks_mounts_card(frame: &mut Frame, area: Rect, app: &App, hits: &mu
                         "IP  ",
                         Style::default().bg(theme.canvas).fg(theme.muted),
                     );
-                    let rest = if ports.is_empty() {
-                        ip.clone()
-                    } else {
-                        format!("{ip} -> {ports}")
-                    };
                     let avail = right.saturating_sub(x) as usize;
-                    let fitted = fit_str_with_ellipsis(&rest, avail, icons);
+                    let fitted = fit_str_with_ellipsis(ip, avail, icons);
+                    write_clipped(
+                        buf,
+                        x,
+                        y,
+                        avail,
+                        fitted.as_ref(),
+                        Style::default()
+                            .bg(theme.canvas)
+                            .fg(theme.syntax(SyntaxToken::Number)),
+                    );
+                }
+                NetMountRow::Port { mapping } => {
+                    x += write_clipped(
+                        buf,
+                        x,
+                        y,
+                        4,
+                        "PRT ",
+                        Style::default().bg(theme.canvas).fg(theme.muted),
+                    );
+                    let avail = right.saturating_sub(x) as usize;
+                    let fitted = fit_str_with_ellipsis(mapping, avail, icons);
                     write_clipped(
                         buf,
                         x,

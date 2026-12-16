@@ -3,7 +3,9 @@
 
 use super::super::*;
 use super::key;
-use crate::docker::{EnvVarEntry, ImageSummary};
+use crate::docker::{
+    ContainerInspectDetail, EnvVarEntry, ImageSummary, MountPointInfo, NetworkAttachment,
+};
 use ratatui::{Terminal, backend::TestBackend};
 use tokio::sync::mpsc;
 
@@ -320,4 +322,55 @@ fn prune_menu_mouse_selects_scope_and_run_opens_confirmation() {
         ),
         other => panic!("expected confirmation, got {other:?}"),
     }
+}
+
+#[test]
+fn inspect_lines_expose_structured_fields_and_attachment_metadata() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.inspect = ContainerInspectDetail {
+        container_id: "abc".into(),
+        image_id: "sha256:def".into(),
+        command: "run".into(),
+        working_dir: "/srv/app".into(),
+        user: "1000".into(),
+        privileged: true,
+        added_capabilities: vec!["SYS_TIME".into()],
+        healthcheck: "CMD true".into(),
+        restart_policy: "always".into(),
+        ports: vec!["0.0.0.0:8080->80/tcp".into()],
+        networks: vec![NetworkAttachment {
+            network_name: "app_net".into(),
+            driver: String::new(),
+            ipv4: "172.18.0.4".into(),
+            ipv6: "fd00::4".into(),
+            gateway: "172.18.0.1".into(),
+            mac: "02:42:ac:12:00:04".into(),
+            dns_names: vec!["api".into(), "api.local".into()],
+        }],
+        mounts: vec![MountPointInfo {
+            kind: "volume".into(),
+            source: "vol".into(),
+            destination: "/data".into(),
+            rw: false,
+        }],
+        env_vars: Vec::new(),
+    };
+
+    let text = app.inspect_lines().join("\n");
+    for needle in [
+        "WorkingDir : /srv/app",
+        "User       : 1000",
+        "Privileged : yes",
+        "CapAdd     : SYS_TIME",
+        "Health     : CMD true",
+        "0.0.0.0:8080->80/tcp",
+        "ipv6=fd00::4",
+        "dns=api,api.local",
+        "[volume] vol -> /data (ro)",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?} in {text}");
+    }
+
+    app.logs.filter_query = "Privileged".into();
+    assert_eq!(app.inspect_lines().len(), 1);
 }
