@@ -453,6 +453,11 @@ impl LogBufferModel {
         self.horizontal_scroll = 0;
     }
 
+    /// Returns a stored line by its stable sequence number, regardless of filters.
+    pub fn line_by_seq(&self, seq: u64) -> Option<&SanitizedLogLine> {
+        self.lines.iter().find(|line| line.seq == seq)
+    }
+
     pub fn len(&self) -> usize {
         self.lines.len()
     }

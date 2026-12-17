@@ -406,6 +406,11 @@ fn tasks_card_shows_disk_breakdown_only_when_df_was_available() {
         volumes: 4096,
         build_cache: 0,
     });
+    let compact = rendered_text(&mut app, 120, 36);
+    assert!(
+        compact.contains("Disk: IMG"),
+        "compact breakdown should fit the default card"
+    );
     let with_df = rendered_text(&mut app, 120, 36);
     assert!(with_df.contains("Disk: IMG "));
     assert!(with_df.contains("CTR "));
@@ -608,4 +613,80 @@ fn explorer_rows_show_exit_status_and_stats_show_health() {
     app.zoomed_pane = Some(PaneId::LiveStats);
     let stats_text = rendered_text(&mut app, 140, 40);
     assert!(stats_text.contains("Health: healthy"), "health row missing");
+}
+
+#[test]
+fn log_selection_moves_with_shift_and_copies_the_raw_line() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.focused_pane = PaneId::LogsInspector;
+    app.inspector_tab = InspectorTab::Logs;
+    for index in 0..40 {
+        app.logs
+            .push_raw_line(None, &format!("line {index}"), false);
+    }
+    draw(&mut app, 120, 36);
+    let (start, _, _) = app.logs_window();
+
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+    let expected = app
+        .logs
+        .visible_lines()
+        .iter()
+        .find(|line| Some(line.seq) == app.log_selected)
+        .map(|line| line.raw_sanitized.clone())
+        .expect("selected line");
+    app.handle_key(key(KeyCode::Char('y')));
+    assert_eq!(
+        app.take_clipboard_request().as_deref(),
+        Some(expected.as_str())
+    );
+    assert!(app.log_selected.is_some());
+    assert!(start < 40);
+
+    let marked = rendered_text(&mut app, 120, 36);
+    assert!(marked.contains('▸'), "selection marker missing");
+}
+
+#[test]
+fn log_click_selects_the_visible_row_under_the_pointer() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.focused_pane = PaneId::LogsInspector;
+    app.inspector_tab = InspectorTab::Logs;
+    for index in 0..40 {
+        app.logs
+            .push_raw_line(None, &format!("line {index}"), false);
+    }
+    draw(&mut app, 120, 36);
+    let rail = app
+        .hits
+        .rails
+        .iter()
+        .find(|info| info.target == ScrollTarget::Logs)
+        .copied()
+        .expect("logs rail");
+    click_at(&mut app, rail.rail.x.saturating_sub(2), rail.rail.y + 1);
+    let selected = app.log_selected.expect("clicked line selected");
+    let expected = app
+        .logs
+        .line_by_seq(selected)
+        .map(|line| line.raw_sanitized.clone())
+        .unwrap();
+    app.handle_key(key(KeyCode::Char('y')));
+    assert_eq!(
+        app.take_clipboard_request().as_deref(),
+        Some(expected.as_str())
+    );
+}
+
+#[test]
+fn log_copy_without_selection_only_reports_a_hint() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.focused_pane = PaneId::LogsInspector;
+    app.inspector_tab = InspectorTab::Logs;
+    app.logs.push_raw_line(None, "alpha", false);
+    draw(&mut app, 120, 36);
+    app.handle_key(key(KeyCode::Char('y')));
+    assert!(app.take_clipboard_request().is_none());
+    assert!(app.status_message.contains("Select a log line"));
 }

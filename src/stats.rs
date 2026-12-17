@@ -177,6 +177,25 @@ pub fn from_bollard_stats(
 }
 
 /// Formats a byte count into a human-readable binary unit string (`B`, `KiB`, `MiB`, `GiB`, `TiB`).
+/// Compact byte label for dense summaries (e.g. `1.5M`, `42K`, `0B`).
+pub fn format_bytes_compact(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = KIB * 1024;
+    const GIB: u64 = MIB * 1024;
+    const TIB: u64 = GIB * 1024;
+    for (unit, suffix) in [(TIB, "T"), (GIB, "G"), (MIB, "M"), (KIB, "K")] {
+        if bytes >= unit {
+            let value = bytes as f64 / unit as f64;
+            return if value >= 10.0 {
+                format!("{value:.0}{suffix}")
+            } else {
+                format!("{value:.1}{suffix}")
+            };
+        }
+    }
+    format!("{bytes}B")
+}
+
 pub fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = KIB * 1024.0;
@@ -223,6 +242,11 @@ mod tests {
 
     #[test]
     fn format_bytes_and_rate_units() {
+        assert_eq!(format_bytes_compact(0), "0B");
+        assert_eq!(format_bytes_compact(512), "512B");
+        assert_eq!(format_bytes_compact(1024), "1.0K");
+        assert_eq!(format_bytes_compact(1536 * 1024), "1.5M");
+        assert_eq!(format_bytes_compact(2 * 1024 * 1024 * 1024), "2.0G");
         assert_eq!(format_bytes(0), "0 B");
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(1024), "1.0 KiB");

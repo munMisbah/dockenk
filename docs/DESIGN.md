@@ -307,7 +307,7 @@ Seluruh aksi mouse memiliki padanan keyboard penuh dan memanipulasi state melalu
 | **Klik Baris Compose Stack di `Explorer`** | Memfokuskan `Explorer`, memilih baris stack, dan men-toggle expand/collapse (``/``) |
 | **Klik Baris Container di `Explorer`** | Memfokuskan `Explorer` dan menjadikan container tersebut target aktif untuk `Live Stats`, `Live Logs & Inspector`, dan `Networks & Mounts` |
 | **Klik Tab Internal di Kartu 3** | Mengaktifkan tab `Logs`, `Env`, atau `Inspect/Mounts` |
-| **Klik di Viewport `Logs` / `Inspector`** | Memfokuskan Kartu 3 dan menggulung viewport; seleksi baris/teks log dengan anchor + auto-scroll saat drag **belum tersedia** |
+| **Klik di Viewport `Logs` / `Inspector`** | Memfokuskan Kartu 3; klik baris log memilih baris tersebut (marker `▸` pada gutter) dan `Shift+Up/Down` menggeser seleksi |
 | **Mouse Wheel (Scroll Up/Down)** | Menggulung viewport kartu yang berada **tepat di bawah pointer mouse** (`Explorer`, `Logs/Inspector`, `Images`, `Networks & Mounts`, `Tasks`, atau scrollback `Floating Terminal`) **tanpa mencuri fokus keyboard** dari kartu yang sedang aktif |
 | **Shift + Mouse Wheel** | Menggulung viewport `Logs` / `Inspector` secara horizontal saat terminal mengirim event scroll horizontal |
 | **Klik Track Scrollbar** | Melakukan `PageUp` / `PageDown` pada kartu terkait tanpa memindahkan fokus; scrollbar horizontal belum tersedia |
@@ -414,9 +414,10 @@ Seluruh shortcut lengkap di bawah ini dikelompokkan secara identik pada modal **
 | `j` | Toggle **JSON Pretty-Print** otomatis pada baris log berformat JSON |
 | `w` | Toggle **Word Wrap** pada viewport log |
 | `t` | Toggle penampilan **Timestamp** Docker pada baris log |
+| `Shift+Up` / `Shift+Down` | Geser seleksi baris log; seleksi ditandai `▸` pada gutter dan ikut menggulung viewport |
 | `/` atau `Ctrl+F` | Buka field **Filter / Search** log atau key JSON/Env (`Enter`/`F3` hasil berikutnya, `Shift+F3` hasil sebelumnya) |
 | `m` | Toggle **Masking Nilai Sensitif** (`PASSWORD`, `SECRET`, `TOKEN`, `KEY`) pada tab `Env` (default: **Masked `••••••••`**) |
-| `y` | Salin baris `Env` terpilih (`KEY=VALUE`) ke clipboard terminal via **OSC 52** (best-effort; terminal tanpa dukungan mengabaikannya) |
+| `y` | Salin baris **Logs** terpilih (teks asli) atau baris `Env` terpilih (`KEY=VALUE`) ke clipboard terminal via **OSC 52** (best-effort) |
 | `Ctrl+L` | Bersihkan marker visual viewport log lokal (menambahkan garis pembatas `─── Cleared at HH:MM:SS ───` tanpa menghapus log daemon Docker) |
 
 ### 7.4 Kartu 4, 5, 6 (`Images`, `Networks & Mounts`, `Tasks & Pulling`)

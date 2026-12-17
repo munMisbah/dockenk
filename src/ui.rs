@@ -41,7 +41,7 @@ use crate::help::help_sections;
 use crate::logs::{LogSeverity, SanitizedLogLine};
 use crate::pty::PtySessionState;
 use crate::scrollbar;
-use crate::stats::{format_bytes, format_rate};
+use crate::stats::{format_bytes, format_bytes_compact, format_rate};
 use crate::text::sanitize_ui_cow;
 use crate::theme::{
     self, ChromeIcon, ColorMode, IconMode, ImageCategory, SyntaxToken, Theme, ThemeKind,
@@ -1520,6 +1520,7 @@ fn draw_logs_tab(
         let mut idx = start;
         while row_cursor < rows_rect.height && idx < total {
             let line = lines[idx];
+            let selected = app.log_selected == Some(line.seq);
             render_single_log_line(
                 buf,
                 rows_rect,
@@ -1528,6 +1529,7 @@ fn draw_logs_tab(
                 gutter_digits,
                 gutter_w,
                 sep,
+                selected,
                 app,
             );
             idx += 1;
@@ -1560,6 +1562,7 @@ fn render_single_log_line(
     gutter_digits: usize,
     gutter_w: u16,
     sep: &str,
+    selected: bool,
     app: &App,
 ) {
     let theme = &app.theme;
@@ -1567,17 +1570,15 @@ fn render_single_log_line(
     let right = rows_rect.right();
     let mut x = rows_rect.x;
 
-    // Gutter line number
+    // Gutter line number; the selected row replaces the separator with a marker.
     if rows_rect.width > gutter_w + 4 {
-        let num_str = format!("{:>width$}{sep} ", line.seq, width = gutter_digits);
-        x += write_clipped(
-            buf,
-            x,
-            y,
-            gutter_w as usize,
-            &num_str,
-            Style::default().bg(theme.canvas).fg(theme.muted),
-        );
+        let (gutter_sep, gutter_style) = if selected {
+            (if sep == "|" { "*" } else { "▸" }, theme.focus_style())
+        } else {
+            (sep, Style::default().bg(theme.canvas).fg(theme.muted))
+        };
+        let num_str = format!("{:>width$}{gutter_sep} ", line.seq, width = gutter_digits);
+        x += write_clipped(buf, x, y, gutter_w as usize, &num_str, gutter_style);
     }
 
     // Optional timestamp
@@ -2616,10 +2617,10 @@ fn draw_tasks_pulling_card(frame: &mut Frame, area: Rect, app: &App, hits: &mut 
         {
             let breakdown = format!(
                 "Disk: IMG {} · CTR {} · VOL {} · CACHE {}",
-                format_bytes(disk.images),
-                format_bytes(disk.containers),
-                format_bytes(disk.volumes),
-                format_bytes(disk.build_cache)
+                format_bytes_compact(disk.images),
+                format_bytes_compact(disk.containers),
+                format_bytes_compact(disk.volumes),
+                format_bytes_compact(disk.build_cache)
             );
             let fitted =
                 fit_str_with_ellipsis(&breakdown, inside.width.saturating_sub(2) as usize, icons);

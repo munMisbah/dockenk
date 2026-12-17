@@ -151,7 +151,7 @@ const LOGS_INSPECTOR_ITEMS: &[HelpItem] = &[
     },
     HelpItem {
         key: "y",
-        description: "Copy selected Env row (KEY=VALUE) to the terminal clipboard via OSC 52",
+        description: "Copy the selected Logs line or Env row (KEY=VALUE) via OSC 52",
     },
     HelpItem {
         key: "Ctrl+L",

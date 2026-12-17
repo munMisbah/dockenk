@@ -1876,6 +1876,8 @@ async fn run_pull_image_task(
     let mut last_emit = Instant::now()
         .checked_sub(Duration::from_secs(1))
         .unwrap_or_else(Instant::now);
+    let mut speed_sample = Instant::now();
+    let mut speed_bytes: u64 = 0;
 
     while let Some(item) = stream.next().await {
         match item {
@@ -1943,9 +1945,23 @@ async fn run_pull_image_task(
                     task.progress_percent = compute_layers_progress(&task.layers);
                 }
 
-                task.last_output = status_str;
+                task.last_output = status_str.clone();
                 if last_emit.elapsed() >= Duration::from_millis(80) {
                     last_emit = Instant::now();
+                    let now = Instant::now();
+                    let elapsed = now.duration_since(speed_sample).as_secs_f64();
+                    let pulled: u64 = task.layers.iter().map(|layer| layer.current).sum();
+                    if elapsed >= 0.2 {
+                        if pulled >= speed_bytes {
+                            let rate = (pulled - speed_bytes) as f64 / elapsed;
+                            if rate > 0.0 {
+                                task.last_output =
+                                    format!("{status_str} · {}/s", crate::stats::format_rate(rate));
+                            }
+                        }
+                        speed_sample = now;
+                        speed_bytes = pulled;
+                    }
                     let _ = evt_tx.send(BackendEvent::TaskUpdated(task.clone())).await;
                 }
             }

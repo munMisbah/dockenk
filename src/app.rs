@@ -320,6 +320,7 @@ pub struct App {
     pub logs: LogBufferModel,
     pub inspect: ContainerInspectDetail,
     pub inspector_tab: InspectorTab,
+    pub log_selected: Option<u64>,
     pub env_masked: bool,
     pub env_scroll: usize,
     pub env_selected: usize,
@@ -427,6 +428,7 @@ impl App {
             logs: LogBufferModel::default(),
             inspect: ContainerInspectDetail::default(),
             inspector_tab: InspectorTab::Logs,
+            log_selected: None,
             env_masked: true,
             env_scroll: 0,
             env_selected: 0,
@@ -1548,6 +1550,9 @@ impl App {
                     self.geometry_valid = false;
                     return;
                 }
+                if self.inspector_tab == InspectorTab::Logs {
+                    self.select_log_row(row);
+                }
                 if self.inspector_tab == InspectorTab::Env {
                     let body_y = content_rect.y
                         + 1
@@ -1576,6 +1581,89 @@ impl App {
             PaneId::NetworksMounts => self.handle_resource_card_click(mouse, pane_rect),
             PaneId::LiveStats => {}
         }
+    }
+
+    fn logs_window(&self) -> (usize, usize, usize) {
+        if let Some(info) = self
+            .hits
+            .rails
+            .iter()
+            .find(|info| info.target == ScrollTarget::Logs)
+        {
+            (info.offset, info.view, info.total)
+        } else {
+            let view = self.pane_viewport_rows(PaneId::LogsInspector).max(1);
+            (self.logs.scroll_top, view, self.logs.visible_lines().len())
+        }
+    }
+
+    fn move_log_selection(&mut self, delta: isize) {
+        let lines = self.logs.visible_lines();
+        if lines.is_empty() {
+            self.log_selected = None;
+            return;
+        }
+        let (start, view, _) = self.logs_window();
+        let current = self
+            .log_selected
+            .and_then(|seq| lines.iter().position(|line| line.seq == seq));
+        let next = match current {
+            Some(position) => {
+                (position as isize + delta).clamp(0, lines.len() as isize - 1) as usize
+            }
+            None if delta > 0 => start.min(lines.len() - 1),
+            None => start
+                .saturating_add(view)
+                .saturating_sub(1)
+                .min(lines.len() - 1),
+        };
+        self.log_selected = Some(lines[next].seq);
+        self.logs.follow_tail = false;
+        if next < start {
+            self.logs.scroll_top = next;
+        } else if next >= start.saturating_add(view) {
+            self.logs.scroll_top = next + 1 - view;
+        } else {
+            // Keep the viewport where it was when leaving follow mode.
+            self.logs.scroll_top = start;
+        }
+    }
+
+    fn select_log_row(&mut self, row: u16) {
+        let Some(info) = self
+            .hits
+            .rails
+            .iter()
+            .find(|info| info.target == ScrollTarget::Logs)
+            .copied()
+        else {
+            return;
+        };
+        if row < info.rail.y {
+            return;
+        }
+        let index = info.offset.saturating_add(usize::from(row - info.rail.y));
+        if let Some(line) = self.logs.visible_lines().get(index) {
+            self.log_selected = Some(line.seq);
+        }
+    }
+
+    fn copy_selected_log(&mut self) {
+        let Some(seq) = self.log_selected else {
+            self.status_message = "Select a log line first (click or Shift+Up/Down)".to_string();
+            self.status_is_error = false;
+            return;
+        };
+        let Some(line) = self.logs.line_by_seq(seq) else {
+            self.log_selected = None;
+            self.status_message = "Selected log line is no longer buffered".to_string();
+            self.status_is_error = true;
+            return;
+        };
+        let text = line.raw_sanitized.clone();
+        self.clipboard_request = Some(text);
+        self.status_message = format!("Copied log line #{seq} to clipboard (OSC 52)");
+        self.status_is_error = false;
     }
 
     fn begin_explorer_filter(&mut self) {
@@ -2798,14 +2886,26 @@ impl App {
             KeyCode::Char('/') => {
                 self.filter_editing = true;
             }
-            KeyCode::Char('y') | KeyCode::Char('Y') => {
-                if self.inspector_tab == InspectorTab::Env {
-                    self.copy_selected_env();
-                } else {
+            KeyCode::Char('y') | KeyCode::Char('Y') => match self.inspector_tab {
+                InspectorTab::Env => self.copy_selected_env(),
+                InspectorTab::Logs => self.copy_selected_log(),
+                InspectorTab::InspectMounts => {
                     self.status_message =
-                        "Copy is available on the Env tab (press [ / ] to switch)".to_string();
+                        "Copy is available for Logs lines and Env rows".to_string();
                     self.status_is_error = false;
                 }
+            },
+            KeyCode::Up
+                if key.modifiers.contains(KeyModifiers::SHIFT)
+                    && self.inspector_tab == InspectorTab::Logs =>
+            {
+                self.move_log_selection(-1)
+            }
+            KeyCode::Down
+                if key.modifiers.contains(KeyModifiers::SHIFT)
+                    && self.inspector_tab == InspectorTab::Logs =>
+            {
+                self.move_log_selection(1)
             }
             KeyCode::Up => self.step_inspector(-1),
             KeyCode::Down => self.step_inspector(1),
@@ -3625,6 +3725,7 @@ impl App {
             mem_history: VecDeque::new(),
         };
         self.logs.clear();
+        self.log_selected = None;
         self.inspect = ContainerInspectDetail::default();
         self.env_scroll = 0;
         self.env_selected = 0;
