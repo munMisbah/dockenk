@@ -411,3 +411,19 @@ fn tasks_card_shows_disk_breakdown_only_when_df_was_available() {
     assert!(with_df.contains("CACHE "));
     assert!(with_df.contains("Disk reclaimable:"));
 }
+
+#[test]
+fn log_filter_title_reports_the_match_count() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.focused_pane = PaneId::LogsInspector;
+    for line in ["alpha", "beta", "alphabet"] {
+        app.logs.push_raw_line(None, line, false);
+    }
+    app.logs.set_filter("alpha");
+    let matching = rendered_text(&mut app, 120, 36);
+    assert!(matching.contains("\"alpha\" · 2 matches"), "{matching}");
+
+    app.logs.set_filter("zzz");
+    let empty = rendered_text(&mut app, 120, 36);
+    assert!(empty.contains("\"zzz\" · 0 matches"), "{empty}");
+}

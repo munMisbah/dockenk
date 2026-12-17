@@ -437,6 +437,7 @@ async fn run_docker_worker(
                 let Some(cmd) = maybe_cmd else {
                     break;
                 };
+                reap_finished_tasks(&mut running_tasks);
                 match cmd {
                     BackendCommand::Shutdown => {
                         break;
@@ -1959,6 +1960,11 @@ async fn run_pull_image_task(
     let _ = refresh_tx.try_send(());
 }
 
+/// Drops task handles that have already finished so the registry tracks live work only.
+fn reap_finished_tasks(tasks: &mut HashMap<u64, (TaskKind, AbortHandle)>) {
+    tasks.retain(|_, (_, handle)| !handle.is_finished());
+}
+
 fn compute_layers_progress(layers: &[LayerProgress]) -> Option<u8> {
     if layers.is_empty() {
         return None;
@@ -2496,6 +2502,22 @@ mod tests {
         assert_eq!(parsed.key, "DB_SECRET");
         assert_eq!(parsed.value, "supersecret");
         assert!(parsed.is_sensitive);
+    }
+
+    #[tokio::test]
+    async fn reaping_finished_tasks_keeps_only_live_work() {
+        let finished = tokio::spawn(async {});
+        let live = tokio::spawn(std::future::pending::<()>());
+        let mut tasks = HashMap::new();
+        tasks.insert(1, (TaskKind::ImagePull, finished.abort_handle()));
+        tasks.insert(2, (TaskKind::Compose, live.abort_handle()));
+        finished.await.unwrap();
+
+        reap_finished_tasks(&mut tasks);
+        assert_eq!(tasks.len(), 1);
+        assert!(tasks.contains_key(&2));
+        live.abort();
+        let _ = live.await;
     }
 
     #[test]

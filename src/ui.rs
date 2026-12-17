@@ -1223,10 +1223,12 @@ fn draw_logs_inspector_card(frame: &mut Frame, area: Rect, app: &App, hits: &mut
     let right_title = if !app.logs.filter_query.is_empty() {
         let clean_q = sanitize_ui_cow(&app.logs.filter_query);
         let fitted_q = fit_str_with_ellipsis(clean_q.as_ref(), 18, icons);
+        let matches = app.logs.visible_lines().len();
+        let plural = if matches == 1 { "match" } else { "matches" };
         Some(Line::from(vec![
             Span::raw(" "),
             Span::styled(
-                format!("[/] Filter: \"{fitted_q}\""),
+                format!("[/] \"{fitted_q}\" · {matches} {plural}"),
                 Style::default()
                     .bg(theme.canvas)
                     .fg(theme.warning)
@@ -1555,7 +1557,9 @@ fn render_single_log_line(
         return;
     }
 
-    // Split multi-line JSON pretty output across rows
+    // Split multi-line JSON pretty output across rows; the first row uses the
+    // same token colouring as continuation rows so a pretty object stays uniform.
+    let pretty_json = app.logs.json_pretty && line.json_pretty.is_some();
     let mut sublines = body_raw.lines();
     if let Some(first) = sublines.next() {
         let clean = sanitize_ui_cow(first);
@@ -1566,11 +1570,19 @@ fn render_single_log_line(
                     return;
                 }
                 let cy = rows_rect.y + *row_cursor;
-                write_clipped(buf, x, cy, avail, &chunk, text_style);
+                if pretty_json {
+                    render_json_colored_line(buf, x, cy, avail, &chunk, theme);
+                } else {
+                    write_clipped(buf, x, cy, avail, &chunk, text_style);
+                }
                 *row_cursor += 1;
             }
         } else {
-            write_clipped(buf, x, y, avail, shifted, text_style);
+            if pretty_json {
+                render_json_colored_line(buf, x, y, avail, shifted, theme);
+            } else {
+                write_clipped(buf, x, y, avail, shifted, text_style);
+            }
             *row_cursor += 1;
         }
     } else {
