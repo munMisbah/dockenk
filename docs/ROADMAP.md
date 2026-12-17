@@ -1,6 +1,6 @@
 # Roadmap Implementasi Dockenk (`dockenk` / `donk`)
 
-Status: **Runtime Pengembangan; penerimaan produksi belum lengkap**. Tahapan di bawah tetap merupakan target dan bukti penerimaan yang harus dipenuhi, bukan janji tanggal rilis atau klaim seluruh fitur sudah selesai.
+Status: **Runtime Pengembangan; tahap 0–4 terimplementasi dan terverifikasi, penerimaan produksi penuh belum dinyatakan**. Tahapan di bawah tetap merupakan target dan bukti penerimaan yang harus dipenuhi; status per tahap hanya mencerminkan bukti yang benar-benar dijalankan pada [bukti terbaru](#bukti-verifikasi-terbaru-2026-12-17).
 
 Setiap tahap dirancang secara inkremental dengan pembagian tanggung jawab yang bersih sesuai [ARCHITECTURE.md](ARCHITECTURE.md), standar visual [DESIGN.md](DESIGN.md), serta batas keamanan [SECURITY.md](SECURITY.md). Suatu tahap hanya dinyatakan **Lulus** apabila seluruh kriteria bukti kelulusan (*evidence-based acceptance*) pada tahap tersebut telah diverifikasi melalui unit test dan pengujian PTY terisolasi.
 
@@ -10,12 +10,12 @@ Setiap tahap dirancang secara inkremental dengan pembagian tanggung jawab yang b
 
 | Tahap | Fokus Utama | Deliverable Inti | Status Saat Ini |
 | --- | --- | --- | --- |
-| **Tahap 0** | Spike & Fondasi Chrome/Terminal | Engine `theme`, `chrome`, `scrollbar`, `input`, `terminal` bergaya Notefart + koneksi awal `bollard` ke `/var/run/docker.sock` | Direncanakan (Siap Mulai) |
-| **Tahap 1** | Bento 6-Panel Layout & Explorer | Rendering 6 kartu Bento, mode Zoom (`z`), mouse hit-testing/drag divider `⋮`, Compose & Container tree, aksi lifecycle container + guard konfirmasi | Direncanakan |
-| **Tahap 2** | Live Stats & Smart Log Viewer / Inspector | Stream stats CPU/MEM/NET/BLK/PIDs, streaming log ring buffer, filter `Ctrl+F`, JSON log formatter (`j`), tab `Env` & `Inspect/Mounts` | Direncanakan |
-| **Tahap 3** | Floating PTY Bash Terminal (`[b]`) | Integrasi `bollard::exec` (PTY attach + resize) dengan layar virtual `vt100`, routing input penuh, fallback `bash`->`sh`, hide/resume (`Ctrl+G`) | Direncanakan |
-| **Tahap 4** | Image Pulling Multi-Layer, Networks, Volumes & Compose Runner | Pull image (`[p]`), inspeksi/manajemen resource, Compose (`[c]`), system prune | Parsial: pull/Compose dan inventori global read-only tersedia; hapus network/volume individual belum tersedia |
-| **Tahap 5** | Polish, Appearance Persisten (`Alt+P`), Hardening & Distribusi | Konfigurasi `config.toml`, switcher runtime `Alt+P`, matriks pengujian PTY/Linux lengkap, audit sanitasi/keamanan, dan paket rilis `donk` | Direncanakan |
+| **Tahap 0** | Spike & Fondasi Chrome/Terminal | Engine `theme`, `chrome`, `scrollbar`, `input`, `terminal` bergaya Notefart + koneksi awal `bollard` ke `/var/run/docker.sock` | Terimplementasi & terverifikasi (CI + PTY) |
+| **Tahap 1** | Bento 6-Panel Layout & Explorer | Rendering 6 kartu Bento, mode Zoom (`z`), mouse hit-testing/drag divider `⋮`, Compose & Container tree, aksi lifecycle container + guard konfirmasi | Terimplementasi & terverifikasi (CI + PTY) |
+| **Tahap 2** | Live Stats & Smart Log Viewer / Inspector | Stream stats CPU/MEM/NET/BLK/PIDs, streaming log ring buffer, filter `Ctrl+F`, JSON log formatter (`j`), tab `Env` & `Inspect/Mounts` | Terimplementasi & terverifikasi (CI + PTY) |
+| **Tahap 3** | Floating PTY Bash Terminal (`[b]`) | Integrasi `bollard::exec` (PTY attach + resize) dengan layar virtual `vt100`, routing input penuh, fallback `bash`->`sh`, hide/resume (`Ctrl+G`) | Terimplementasi & terverifikasi (CI live Docker + PTY) |
+| **Tahap 4** | Image Pulling Multi-Layer, Networks, Volumes & Compose Runner | Pull image (`[p]`), inspeksi/manajemen resource, Compose (`[c]`), targeted prune | Terimplementasi (CI); hapus network/volume individual tetap di luar cakupan |
+| **Tahap 5** | Polish, Appearance Persisten (`Alt+P`), Hardening & Distribusi | Konfigurasi `config.toml`, switcher runtime `Alt+P`, matriks pengujian PTY/Linux lengkap, audit sanitasi/keamanan, dan paket rilis `donk` | Sebagian: appearance/help/distribusi lulus; profiling performa & soak belum terdokumentasi |
 
 ### Cakupan Pengujian Otomatis yang Tersedia
 

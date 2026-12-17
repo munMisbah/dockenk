@@ -1386,12 +1386,16 @@ async fn stream_container_stats(
     generation: u64,
     evt_tx: mpsc::Sender<BackendEvent>,
 ) {
-    // Avoid keeping a stats stream open for stopped/exited containers.
-    if let Ok(inspect) = client.inspect_container(&container_id, None).await {
-        let running = inspect.state.and_then(|s| s.running).unwrap_or(false);
-        if !running {
-            return;
-        }
+    // Fail closed: open a stats stream only when inspect confirms the container
+    // is running. An inspect error must not leak a stream for a stopped target.
+    let running = client
+        .inspect_container(&container_id, None)
+        .await
+        .ok()
+        .and_then(|inspect| inspect.state)
+        .and_then(|state| state.running);
+    if !stats_stream_permitted(running) {
+        return;
     }
 
     let mut stream = client.stats(
@@ -1993,6 +1997,11 @@ async fn run_pull_image_task(
     let _ = refresh_tx.try_send(());
 }
 
+/// Whether a confirmed-running container may keep a stats stream open.
+fn stats_stream_permitted(running: Option<bool>) -> bool {
+    running == Some(true)
+}
+
 /// Drops task handles that have already finished so the registry tracks live work only.
 fn reap_finished_tasks(tasks: &mut HashMap<u64, (TaskKind, AbortHandle)>) {
     tasks.retain(|_, (_, handle)| !handle.is_finished());
@@ -2535,6 +2544,13 @@ mod tests {
         assert_eq!(parsed.key, "DB_SECRET");
         assert_eq!(parsed.value, "supersecret");
         assert!(parsed.is_sensitive);
+    }
+
+    #[test]
+    fn stats_stream_is_denied_unless_inspect_confirms_running() {
+        assert!(stats_stream_permitted(Some(true)));
+        assert!(!stats_stream_permitted(Some(false)));
+        assert!(!stats_stream_permitted(None));
     }
 
     #[tokio::test]

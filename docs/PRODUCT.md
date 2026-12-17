@@ -2,7 +2,7 @@
 
 Status: spesifikasi produk & arsitektur disepakati. Arah produk utama tercatat di [README.md](README.md) dan [AGENTS.md](../AGENTS.md); rincian berikut adalah kontrak fungsional produk, batasan cakupan, serta kriteria penerimaan sebelum dan selama tahap implementasi runtime.
 
-Kondisi implementasi saat ini: binary pengembangan `donk` sudah tersedia, tetapi seluruh milestone produksi di [ROADMAP.md](ROADMAP.md) belum dinyatakan lulus. Dokumen ini tetap memisahkan target produk dari fitur tersedia; inventori global Networks/Volumes saat ini read-only dan penghapusan resource individual belum tersedia.
+Kondisi implementasi saat ini: binary `donk` sudah mengimplementasikan cockpit Bento, PTY, telemetri, Compose, pull/prune, dan resource inventory; tahap 0–4 di [ROADMAP.md](ROADMAP.md) memiliki bukti CI dan PTY, sementara penerimaan produksi penuh menunggu profiling performa/soak di Tahap 5. Inventori global Networks/Volumes tetap read-only; penghapusan resource individual belum tersedia.
 
 ---
 
