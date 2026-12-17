@@ -2,7 +2,7 @@
 
 Cockpit manajemen **Docker & Docker Compose** bergaya *"Swiss Army Knife"* di terminal (TUI). Dibangun dengan **Rust**, **Ratatui**, **Tokio**, dan **Bollard**, mewarisi DNA visual bersih dari **Notefart (`naf`)** dan **superfile**.
 
-**v0.1.1** adalah runtime pengembangan untuk GNU/Linux x86_64. Mockup dan spesifikasi di bawah tetap merupakan target produk, bukan klaim semua fitur atau seluruh milestone rilis telah selesai. Inventori global Networks/Volumes tersedia dalam mode read-only; penghapusan resource individual belum tersedia.
+**v0.2.0** adalah runtime pengembangan untuk GNU/Linux x86_64. Mockup dan spesifikasi di bawah tetap merupakan target produk, bukan klaim semua fitur atau seluruh milestone rilis telah selesai. Inventori global Networks/Volumes tersedia dalam mode read-only; penghapusan resource individual belum tersedia.
 
 [Mockup Antarmuka](#mockup-antarmuka) · [Keunggulan](#keunggulan) · [Mulai cepat](#mulai-cepat) · [Interaksi & Shortcut](#interaksi--shortcut) · [Konfigurasi](#konfigurasi) · [Pengujian](#pengujian) · [Batasan Desain](#batasan-desain) · [Dokumentasi](#dokumentasi)
 
@@ -88,7 +88,7 @@ curl -fsSL https://github.com/munMisbah/dockenk/releases/latest/download/install
 curl -fsSL https://github.com/munMisbah/dockenk/releases/latest/download/install.sh | bash -s -- --update
 
 # pin versi tertentu
-curl -fsSL https://github.com/munMisbah/dockenk/releases/latest/download/install.sh | bash -s -- --version v0.1.1
+curl -fsSL https://github.com/munMisbah/dockenk/releases/latest/download/install.sh | bash -s -- --version v0.2.0
 
 # self-update dari binary yang sudah terpasang (tanpa installer)
 donk update --check   # tampilkan versi terpasang vs latest

@@ -2,7 +2,7 @@
 
 Referensi arsitektur, kontrak visual, batas keamanan, dan rencana pengembangan bertahap untuk **Dockenk** (`dockenk`, executable **`donk`**). Untuk gambaran cepat produk, mockup antarmuka Bento 6-Kartu, dan daftar shortcut harian, mulai dari [README utama](../README.md).
 
-**Status saat ini: Spesifikasi dan perancangan arsitektur awal (`v0.1.0-draft`).** Dokumen-dokumen di dalam direktori `docs/` menetapkan kontrak tunggal yang telah diselaraskan untuk implementasi TUI manajemen Docker & Docker Compose berbasis Rust. Setiap fitur hanya boleh dinaikkan statusnya menjadi *terimplementasi* setelah kode, tes otomatis, dan verifikasi sesi PTY nyata memenuhi bukti kelulusan di [ROADMAP.md](ROADMAP.md).
+**Status saat ini: `v0.2.0`, Tahap 0–4 terimplementasi dan terverifikasi.** Dokumen-dokumen di dalam direktori `docs/` menetapkan kontrak tunggal untuk implementasi TUI manajemen Docker & Docker Compose berbasis Rust. Suatu fitur hanya dinaikkan statusnya menjadi *terimplementasi* setelah kode, tes otomatis, dan verifikasi sesi PTY nyata memenuhi bukti kelulusan di [ROADMAP.md](ROADMAP.md); Tahap 5 (profiling performa dan soak) masih terbuka.
 
 ## Arah Produk yang Disepakati
 

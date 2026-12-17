@@ -178,7 +178,7 @@ Seluruh koordinat layout dihitung secara deterministik oleh modul `chrome` dalam
 ### 4.1 Diagram ASCII Layout Bento 6-Kartu (`IconMode::Nerd`)
 
 ```text
-╭─ 󰡨 Dockenk v0.1.0 ────────────────────────────────────────────────────── ctx: unix:///var/run/docker.sock ─╮
+╭─ 󰡨 Dockenk v0.2.0 ────────────────────────────────────────────────────── ctx: unix:///var/run/docker.sock ─╮
 │ 󰏖 Compose: 2 stacks   󰆧 Containers: 5 running · 1 paused · 1 exited   󰋊 Images: 14 (4.8 GiB)   󰆍 PTY: 1    │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ ● 󰙅 Explorer (7) ───────────────╮   ╭─ 󰄨 Live Stats: api-gateway (c8f92a1b) ─────────────────────────────╮
@@ -240,7 +240,7 @@ Fitur unggulan Dockenk adalah kemampuan membuka shell interaktif langsung ke dal
 ### 5.1 Diagram ASCII Floating PTY Bash Terminal (`[b]`)
 
 ```text
-╭─ 󰡨 Dockenk v0.1.0 ────────────────────────────────────────────────────── ctx: unix:///var/run/docker.sock ─╮
+╭─ 󰡨 Dockenk v0.2.0 ────────────────────────────────────────────────────── ctx: unix:///var/run/docker.sock ─╮
 │ 󰏖 Compose: 2 stacks   󰆧 Containers: 5 running · 1 paused · 1 exited   󰋊 Images: 14 (4.8 GiB)   󰆍 PTY: 1    │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ 󰙅 Explorer (7) ─────────────────╮   ╭─ 󰄨 Live Stats: api-gateway (c8f92a1b) ─────────────────────────────╮
