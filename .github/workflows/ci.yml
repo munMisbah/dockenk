@@ -45,6 +45,9 @@ jobs:
       - name: Load pinned Rust toolchain
         run: rustc --version --verbose
 
+      - name: Lint workflows
+        run: bash scripts/check-workflows.sh
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 

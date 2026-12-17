@@ -76,16 +76,22 @@ jobs:
             echo "Tag $TAG menunjuk $tag_commit, bukan commit build $COMMIT." >&2
             exit 1
           fi
+          notes=$(printf '%s\n' \
+            "Distribusi GNU/Linux x86_64." \
+            "" \
+            "Instal:" \
+            "  curl -fsSL https://github.com/$REPOSITORY/releases/latest/download/install.sh | bash" \
+            "" \
+            "Cek/upgrade dengan binary sendiri:" \
+            "  donk update --check" \
+            "  donk update" \
+            "" \
+            "Cek/upgrade lewat installer:" \
+            "  curl -fsSL https://github.com/$REPOSITORY/releases/latest/download/install.sh | bash -s -- --check" \
+            "  curl -fsSL https://github.com/$REPOSITORY/releases/latest/download/install.sh | bash -s -- --update")
           gh release create "$TAG" \
             install.sh artifact/donk-linux-x86_64.tar.gz artifact/donk-linux-x86_64.tar.gz.sha256 \
             artifact/donk-linux-x86_64 artifact/donk-linux-x86_64.sha256 \
             --repo "$REPOSITORY" --verify-tag --latest \
             --title "Dockenk $TAG" \
-            --notes "Distribusi GNU/Linux x86_64.
-
-Instal:
-  curl -fsSL https://github.com/$REPOSITORY/releases/latest/download/install.sh | bash
-
-Cek/upgrade:
-  curl -fsSL https://github.com/$REPOSITORY/releases/latest/download/install.sh | bash -s -- --check
-  curl -fsSL https://github.com/$REPOSITORY/releases/latest/download/install.sh | bash -s -- --update" 
+            --notes "$notes" 
