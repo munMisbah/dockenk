@@ -39,6 +39,8 @@ struct Release {
 #[derive(Debug, Deserialize)]
 struct Asset {
     name: String,
+    #[serde(default)]
+    url: Option<String>,
     browser_download_url: String,
 }
 
@@ -66,7 +68,7 @@ pub fn run(check_only: bool) -> Result<(), String> {
 
     let binary_url = asset_url(&release, BINARY_ASSET)?;
     let checksum_url = asset_url(&release, CHECKSUM_ASSET)?;
-    let checksum = get_text(&agent, &checksum_url)?;
+    let checksum = get_asset_text(&agent, &checksum_url)?;
     let expected = parse_checksum(&checksum, BINARY_ASSET)?;
     let bytes = get_bytes(&agent, &binary_url, MAX_ARCHIVE_BYTES)?;
     let actual = sha256_hex(&bytes);
@@ -97,10 +99,10 @@ fn token() -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-fn request(agent: &ureq::Agent, url: &str) -> Result<ureq::Response, String> {
+fn request(agent: &ureq::Agent, url: &str, accept: &str) -> Result<ureq::Response, String> {
     let mut req = agent
         .get(url)
-        .set("Accept", "application/vnd.github+json")
+        .set("Accept", accept)
         .set("X-GitHub-Api-Version", "2022-11-28");
     if let Some(token) = token() {
         req = req.set("Authorization", &format!("Bearer {token}"));
@@ -117,13 +119,18 @@ fn get_json(agent: &ureq::Agent, url: &str) -> Result<Release, String> {
 }
 
 fn get_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
-    request(agent, url)?
+    request(agent, url, "application/vnd.github+json")?
         .into_string()
         .map_err(|err| format!("gagal membaca respons {url}: {err}"))
 }
 
+fn get_asset_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
+    let bytes = get_bytes(agent, url, 4096)?;
+    String::from_utf8(bytes).map_err(|_| format!("respons checksum bukan UTF-8: {url}"))
+}
+
 fn get_bytes(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>, String> {
-    let mut reader = request(agent, url)?
+    let mut reader = request(agent, url, "application/octet-stream")?
         .into_reader()
         .take(limit.saturating_add(1));
     let mut bytes = Vec::new();
@@ -141,7 +148,14 @@ fn asset_url(release: &Release, name: &str) -> Result<String, String> {
         .assets
         .iter()
         .find(|asset| asset.name == name)
-        .map(|asset| asset.browser_download_url.clone())
+        .map(|asset| {
+            // The API asset URL requires auth and answers with a short-lived
+            // redirect; the browser URL is public-only and 404s on private repos.
+            asset
+                .url
+                .clone()
+                .unwrap_or_else(|| asset.browser_download_url.clone())
+        })
         .ok_or_else(|| format!("release {} tidak memiliki aset {name}", release.tag_name))
 }
 

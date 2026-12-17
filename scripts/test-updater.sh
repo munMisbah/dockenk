@@ -42,12 +42,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if release:
             tag, directory = release
             host, port = self.server.server_address
-            base = f"http://{host}:{port}/{directory}"
+            root = f"http://{host}:{port}"
+            base = f"{root}/{directory}"
             payload = {
                 "tag_name": tag,
                 "assets": [
-                    {"name": "donk-linux-x86_64", "browser_download_url": f"{base}/donk-linux-x86_64"},
-                    {"name": "donk-linux-x86_64.sha256", "browser_download_url": f"{base}/donk-linux-x86_64.sha256"},
+                    {
+                        "name": "donk-linux-x86_64",
+                        "url": f"{root}/asset/{directory}/donk-linux-x86_64",
+                        "browser_download_url": f"{base}/donk-linux-x86_64",
+                    },
+                    {
+                        "name": "donk-linux-x86_64.sha256",
+                        "url": f"{root}/asset/{directory}/donk-linux-x86_64.sha256",
+                        "browser_download_url": f"{base}/donk-linux-x86_64.sha256",
+                    },
                 ],
             }
             body = json.dumps(payload).encode()
@@ -56,6 +65,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+        if self.path.startswith("/asset/"):
+            target = "/" + self.path[len("/asset/"):]
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.headers.get("Authorization"):
+            self.send_error(403, "token bocor ke URL unduhan")
             return
         super().do_GET()
 
