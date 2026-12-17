@@ -78,6 +78,7 @@ jobs:
           fi
           gh release create "$TAG" \
             install.sh artifact/donk-linux-x86_64.tar.gz artifact/donk-linux-x86_64.tar.gz.sha256 \
+            artifact/donk-linux-x86_64 artifact/donk-linux-x86_64.sha256 \
             --repo "$REPOSITORY" --verify-tag --latest \
             --title "Dockenk $TAG" \
             --notes "Distribusi GNU/Linux x86_64.

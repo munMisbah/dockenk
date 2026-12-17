@@ -118,6 +118,8 @@ jobs:
         id: package
         run: |
           scripts/package.sh --binary target/release/donk --output target/dist
+          install -m 755 target/release/donk target/dist/donk-linux-x86_64
+          (cd target/dist && sha256sum donk-linux-x86_64 > donk-linux-x86_64.sha256)
           version=$(tar -xOzf target/dist/donk-linux-x86_64.tar.gz donk-linux-x86_64/VERSION)
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -130,8 +132,11 @@ jobs:
             --checksum target/dist/donk-linux-x86_64.tar.gz.sha256 \
             --expected-version "$PACKAGE_VERSION"
 
-      - name: Test installer and updater against local fixture
+      - name: Test installer against local fixture
         run: bash scripts/test-installer.sh --binary target/release/donk
+
+      - name: Test self-update against local fixture
+        run: bash scripts/test-updater.sh --binary target/release/donk
 
       - name: Smoke test installer
         run: |

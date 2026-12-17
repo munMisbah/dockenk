@@ -34,6 +34,9 @@ enum ConfigSource {
 enum Command {
     Help,
     Version,
+    Update {
+        check: bool,
+    },
     Run {
         overrides: CliOverrides,
         config_source: ConfigSource,
@@ -87,6 +90,20 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Command, Strin
         }
         if arg == "--version" || arg == "-V" {
             return Ok(Command::Version);
+        }
+        if arg == "update" {
+            let mut check = false;
+            for next in args.by_ref() {
+                match next.to_str() {
+                    Some("--check") => check = true,
+                    Some("--help" | "-h") => return Ok(Command::Help),
+                    Some(other) => {
+                        return Err(format!("unknown option '{other}' for update; use --check"));
+                    }
+                    None => return Err("invalid update option".to_string()),
+                }
+            }
+            return Ok(Command::Update { check });
         }
         if arg == "--no-config" {
             no_config = true;
@@ -364,6 +381,13 @@ fn main() -> ExitCode {
             println!("donk {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
+        Command::Update { check } => match dockenk::update::run(check) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("donk: {}", err.escape_default());
+                ExitCode::FAILURE
+            }
+        },
         Command::Run {
             overrides,
             config_source,
@@ -421,6 +445,19 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Command, String> {
         parse_args(args.iter().copied().map(OsString::from))
+    }
+
+    #[test]
+    fn parses_update_check_subcommand() {
+        assert_eq!(
+            parse(&["update"]).unwrap(),
+            Command::Update { check: false }
+        );
+        assert_eq!(
+            parse(&["update", "--check"]).unwrap(),
+            Command::Update { check: true }
+        );
+        assert!(parse(&["update", "--bogus"]).is_err());
     }
 
     #[test]

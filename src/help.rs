@@ -254,6 +254,7 @@ Dockenk (donk) — Docker & Docker Compose Terminal Cockpit
 
 USAGE:
     donk [OPTIONS]
+    donk update [--check]
 
 OPTIONS:
     -h, --help                          Print this help message and exit
@@ -266,6 +267,12 @@ OPTIONS:
         --config <PATH>                 Load preferences from an explicit TOML file
         --save-config                   Save effective preferences to config.toml and exit
         --no-config                     Ignore saved user configuration on startup
+
+UPDATE:
+    donk update            Check the latest GitHub Release and replace this binary
+                           when a newer version exists (SHA-256 verified, atomically)
+    donk update --check    Print installed vs latest version only
+    GITHUB_TOKEN / GH_TOKEN is used for private repositories.
 
 CONFIG FILE:
     $XDG_CONFIG_HOME/dockenk/config.toml (or ~/.config/dockenk/config.toml)

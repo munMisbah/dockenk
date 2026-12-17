@@ -23,6 +23,8 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.145"
 toml = { version = "1.2.1", default-features = false, features = ["std", "parse"] }
 http = "1"
+sha2 = "0.10"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 rustls-pemfile = "2"
 

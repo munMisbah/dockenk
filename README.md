@@ -89,7 +89,13 @@ curl -fsSL https://github.com/munMisbah/dockenk/releases/latest/download/install
 
 # pin versi tertentu
 curl -fsSL https://github.com/munMisbah/dockenk/releases/latest/download/install.sh | bash -s -- --version v0.1.0
+
+# self-update dari binary yang sudah terpasang (tanpa installer)
+donk update --check   # tampilkan versi terpasang vs latest
+donk update           # unduh binary, verifikasi sha256, ganti atomik bila lebih baru
 ```
+
+`donk update` membaca `releases/latest` (`DOCKENK_UPDATE_REPO` untuk fork), memakai `GITHUB_TOKEN`/`GH_TOKEN` bila repo privat, dan menolak checksum yang tidak cocok. Updater tidak menurunkan versi dan tidak menyentuh `config.toml`.
 
 `--check` hanya membandingkan versi terpasang dengan tag Release terbaru; `--update` memasang ulang hanya bila berbeda dan memakai `--replace` sehingga biner lama diganti. Untuk repo privat, set `GITHUB_TOKEN` (scope `Contents: read`) dan jalankan installer dengan token tersebut; satu-liner `curl` juga memerlukan header Authorization. Tanpa jaringan, paket `donk-linux-x86_64.tar.gz` dapat diunduh manual lalu diekstrak dan `install.sh` di dalamnya dijalankan.
 
