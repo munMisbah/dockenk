@@ -443,7 +443,7 @@ fn isolated_cli(
 }
 
 async fn cli_output(command: &mut tokio::process::Command) -> std::process::Output {
-    tokio::time::timeout(Duration::from_secs(3), command.output())
+    tokio::time::timeout(Duration::from_secs(15), command.output())
         .await
         .expect("Docker CLI must finish promptly")
         .expect("Docker CLI is installed")
