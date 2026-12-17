@@ -5,6 +5,7 @@ pub mod config;
 pub mod docker;
 pub mod field;
 pub mod help;
+mod highlight;
 pub mod input;
 pub mod logs;
 pub mod pty;

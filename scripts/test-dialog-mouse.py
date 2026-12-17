@@ -23,6 +23,8 @@ class Fixture:
         self.root = root
         self.pulls = []
         self.requests = []
+        self.log_payload = b""
+        self.log_content_type = "application/vnd.docker.raw-stream"
         self.stop = threading.Event()
         (root / "compose.yaml").write_text("services: {}\n")
         (root / "bin").mkdir()
@@ -97,8 +99,19 @@ print("Fixture Compose operation completed", flush=True)
                     data = {"LayersSize": 0, "Images": [], "Containers": [], "Volumes": [], "BuildCache": []}
                 elif path.endswith(f"/containers/{container_id}/json"):
                     data = {"Id": container_id, "Name": "/mousefixture-worker", "State": {"Running": True, "Status": "running"}, "Config": {"Env": ["ALPHA=one", "BETA=two"]}, "Mounts": [], "NetworkSettings": {}}
-                elif path.endswith("/stats") or path.endswith("/logs"):
+                elif path.endswith("/stats"):
                     self.respond(b"", raw=True)
+                    return
+                elif path.endswith("/logs"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", fixture.log_content_type)
+                    self.send_header("Content-Length", str(len(fixture.log_payload)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    try:
+                        self.wfile.write(fixture.log_payload)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
                     return
                 else:
                     self.send_error(404)
@@ -143,10 +156,10 @@ print("Fixture Compose operation completed", flush=True)
         self.server.server_close()
         self.thread.join(timeout=1)
 
-    def launch(self, binary):
+    def launch(self, binary, colors="none"):
         environment = dict(os.environ)
         environment.update(TERM="xterm-256color", HOME=str(self.root / "home"), XDG_CONFIG_HOME=str(self.root / "config"), DONK_MOUSE_FIXTURE=str(self.root), PATH=str(self.root / "bin") + os.pathsep + environment.get("PATH", ""))
-        return TerminalApp(binary, ["--no-config", "--icons", "ascii", "--colors", "none", "--host", f"http://127.0.0.1:{self.server.server_port}"], environment)
+        return TerminalApp(binary, ["--no-config", "--icons", "ascii", "--colors", colors, "--host", f"http://127.0.0.1:{self.server.server_port}"], environment)
 
     def commands(self):
         path = self.root / "compose-calls.jsonl"
@@ -374,12 +387,30 @@ def minimum_sizes(app, fixture):
     app.read_for(0.1)
 
 
+def log_highlight(binary, fixture):
+    line = b'2026-12-18T10:00:00.000000000Z INFO user=alice "note": "hi" count=42 url=https://x.test/a\n'
+    fixture.log_payload = b"\x01\x00\x00\x00" + len(line).to_bytes(4, "big") + line
+    with fixture.launch(binary, colors="truecolor") as app:
+        app.wait_for(lambda: b"alice" in app.output, "highlighted log text")
+        for label, sgr in (
+            ("key", b"\x1b[38;2;139;197;255"),
+            ("number", b"\x1b[38;2;242;204;143"),
+            ("string", b"\x1b[38;2;145;213;165"),
+        ):
+            assert sgr in app.output, f"log highlight missing {label} color"
+        app.quit()
+    print(
+        "PASS log highlight: keys, numbers, and strings render distinct truecolor tokens on a real PTY",
+        flush=True,
+    )
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True)
     binary = str(pathlib.Path(parser.parse_args().binary).resolve(strict=True))
     with tempfile.TemporaryDirectory(prefix="donk-dialog-mouse-") as directory:
         with Fixture(pathlib.Path(directory)) as fixture:
+            log_highlight(binary, fixture)
             with fixture.launch(binary) as app:
                 app.until(b"mousefixture")
                 compose_mouse(app, fixture)

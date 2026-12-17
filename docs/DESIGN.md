@@ -75,6 +75,12 @@ Untuk menjaga konsistensi visual di seluruh 6 kartu Bento, setiap state objek Do
 | **Severity Log** | `WARN` / `WARNING` | `warning` | Badge teks `WARN` |
 | **Severity Log** | `ERROR` / `ERR` / `FATAL` / `PANIC` / stream `stderr` kritis | `error` | Badge teks `ERR!` / `FATAL` |
 | **Severity Log** | `DEBUG` / `TRACE` | `muted` (`syntax.comment`) | Badge teks `DBG` / `TRC` |
+| **Highlight Log** | Key `key=` / `"key":` di dalam baris log | `syntax.function` | Token key diwarnai, nilainya mengikuti tipe |
+| **Highlight Log** | String berkutip (`"..."`, `'...'`) | `syntax.string` | Kutip dan isi diwarnai hijau |
+| **Highlight Log** | Angka/ukuran (`42`, `1.5GiB`, `12ms`, `10.0.4.1`) dan literal `true`/`false`/`null` | `syntax.number` | Satuan menempel pada angka agar terbaca satu nilai |
+| **Highlight Log** | Level log (`ERROR`, `WARN`, `INFO`, `DEBUG`, `TRACE`) dan HTTP verb (`GET`, `POST`, …) di dalam teks | `syntax.keyword` | Badge severity tetap menjadi penanda utama |
+| **Highlight Log** | URL (`https://…`) dan path (`/var/lib/…`, `~/…`) | `syntax.type` | URL berhenti pada spasi atau pemisah `,)]}"` |
+| **Highlight Log** | Timestamp ISO-8601 di awal baris dan tanda baca `{}[],:=;` | `syntax.comment` | Baris tanpa token tetap memakai satu warna dasar |
 | **Inspector & Env** | JSON Key / Env Variable Key | `syntax.function` | Struktur key sebelum `:` atau `=` |
 | **Inspector & Env** | JSON String / Env Variable Value (atau `[MASKED]`) | `syntax.string` (`muted` untuk `[MASKED]`) | Tanda kutip `"..."` atau placeholder `••••••••` |
 | **Inspector & Env** | JSON Number / Boolean / Null | `syntax.number` | Literal angka / `true` / `false` / `null` |
@@ -412,6 +418,7 @@ Seluruh shortcut lengkap di bawah ini dikelompokkan secara identik pada modal **
 | `Left` / `Right` | Scroll horizontal pada baris log panjang atau JSON |
 | `f` | Toggle **Follow / Tail Mode** (`ON`/`OFF`); scroll ke atas otomatis menjeda `Follow`, gulir kembali ke dasar atau menekan `End`/`G`/`f` mengaktifkannya kembali |
 | `j` | Toggle **JSON Pretty-Print** otomatis pada baris log berformat JSON |
+| — | **Highlight sintaks log selalu aktif** (tanpa toggle): token diwarnai pada baris teks biasa maupun JSON, dan otomatis pudar ke `Color::Reset` pada mode `none` |
 | `w` | Toggle **Word Wrap** pada viewport log |
 | `t` | Toggle penampilan **Timestamp** Docker pada baris log |
 | `Shift+Up` / `Shift+Down` | Geser seleksi baris log; seleksi ditandai `▸` pada gutter dan ikut menggulung viewport |

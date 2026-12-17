@@ -38,6 +38,7 @@ use crate::compose::{ComposeAction, ContainerSummary, ExplorerItem};
 use crate::docker::TaskStatus;
 use crate::field::Field;
 use crate::help::help_sections;
+use crate::highlight::{self, LogToken};
 use crate::logs::{LogSeverity, SanitizedLogLine};
 use crate::pty::PtySessionState;
 use crate::scrollbar;
@@ -1648,9 +1649,8 @@ fn render_single_log_line(
         return;
     }
 
-    // Split multi-line JSON pretty output across rows; the first row uses the
-    // same token colouring as continuation rows so a pretty object stays uniform.
-    let pretty_json = app.logs.json_pretty && line.json_pretty.is_some();
+    // Split multi-line JSON pretty output across rows; every row shares one
+    // lexical highlighter so a pretty object stays uniform.
     let mut sublines = body_raw.lines();
     if let Some(first) = sublines.next() {
         let clean = sanitize_ui_cow(first);
@@ -1661,19 +1661,11 @@ fn render_single_log_line(
                     return;
                 }
                 let cy = rows_rect.y + *row_cursor;
-                if pretty_json {
-                    render_json_colored_line(buf, x, cy, avail, &chunk, theme);
-                } else {
-                    write_clipped(buf, x, cy, avail, &chunk, text_style);
-                }
+                write_log_text(buf, x, cy, avail, &chunk, text_style, theme);
                 *row_cursor += 1;
             }
         } else {
-            if pretty_json {
-                render_json_colored_line(buf, x, y, avail, shifted, theme);
-            } else {
-                write_clipped(buf, x, y, avail, shifted, text_style);
-            }
+            write_log_text(buf, x, y, avail, shifted, text_style, theme);
             *row_cursor += 1;
         }
     } else {
@@ -1687,7 +1679,7 @@ fn render_single_log_line(
         let cy = rows_rect.y + *row_cursor;
         let clean = sanitize_ui_cow(extra);
         let shifted = slice_from_col(clean.as_ref(), app.logs.horizontal_scroll);
-        render_json_colored_line(buf, x, cy, avail, shifted, theme);
+        write_log_text(buf, x, cy, avail, shifted, text_style, theme);
         *row_cursor += 1;
     }
 }
@@ -1870,54 +1862,77 @@ fn draw_inspect_tab(
     }
 }
 
-fn render_json_colored_line(
+fn token_style(kind: LogToken, base: Style, theme: &Theme) -> Style {
+    let color = match kind {
+        LogToken::Plain => return base,
+        LogToken::Key => theme.syntax(SyntaxToken::Function),
+        LogToken::String => theme.syntax(SyntaxToken::String),
+        LogToken::Number => theme.syntax(SyntaxToken::Number),
+        LogToken::Keyword => theme.syntax(SyntaxToken::Keyword),
+        LogToken::Punct => theme.syntax(SyntaxToken::Comment),
+        LogToken::Path => theme.syntax(SyntaxToken::Type),
+        LogToken::Time => theme.syntax(SyntaxToken::Comment),
+    };
+    base.fg(color)
+}
+
+/// Writes sanitized log text with lexical highlighting, clipping to `max_width`.
+///
+/// Plain runs are written in bulk with `base`, so a line without recognizable
+/// tokens costs the same one `write_clipped` call it did before highlighting.
+fn write_log_text(
     buf: &mut Buffer,
     x: u16,
     y: u16,
     max_width: usize,
-    line: &str,
+    text: &str,
+    base: Style,
     theme: &Theme,
-) {
-    let plain = Style::default()
-        .bg(theme.canvas)
-        .fg(theme.syntax(SyntaxToken::Plain));
-    let key_style = Style::default()
-        .bg(theme.canvas)
-        .fg(theme.syntax(SyntaxToken::Function));
-    let str_style = Style::default()
-        .bg(theme.canvas)
-        .fg(theme.syntax(SyntaxToken::String));
-    let num_style = Style::default()
-        .bg(theme.canvas)
-        .fg(theme.syntax(SyntaxToken::Number));
-
-    let trimmed = line.trim_start();
-    if trimmed.starts_with('"')
-        && let Some(colon_pos) = line.find("\":")
-    {
-        let key_part = &line[..=colon_pos];
-        let rest = &line[colon_pos + 1..];
-        let w1 = write_clipped(buf, x, y, max_width, key_part, key_style);
-        let rem = max_width.saturating_sub(w1 as usize);
-        if rem > 0 {
-            let val_trim = rest.trim_start_matches([':', ' ']);
-            let val_style = if val_trim.starts_with('"') {
-                str_style
-            } else if val_trim.starts_with(|c: char| c.is_ascii_digit() || c == '-')
-                || val_trim.starts_with("true")
-                || val_trim.starts_with("false")
-                || val_trim.starts_with("null")
-            {
-                num_style
-            } else {
-                plain
-            };
-            write_clipped(buf, x + w1, y, rem, rest, val_style);
-        }
-        return;
+) -> u16 {
+    if max_width == 0 {
+        return 0;
     }
-
-    write_clipped(buf, x, y, max_width, line, plain);
+    let mut cursor = 0usize;
+    let mut plain_start = 0usize;
+    let mut written = 0u16;
+    while let Some((range, kind)) = highlight::next_token(text, &mut cursor) {
+        if kind == LogToken::Plain {
+            continue;
+        }
+        if range.start > plain_start {
+            written += write_clipped(
+                buf,
+                x + written,
+                y,
+                max_width.saturating_sub(written as usize),
+                &text[plain_start..range.start],
+                base,
+            );
+        }
+        written += write_clipped(
+            buf,
+            x + written,
+            y,
+            max_width.saturating_sub(written as usize),
+            &text[range.start..range.end],
+            token_style(kind, base, theme),
+        );
+        plain_start = range.end;
+        if written as usize >= max_width {
+            return written;
+        }
+    }
+    if plain_start < text.len() {
+        written += write_clipped(
+            buf,
+            x + written,
+            y,
+            max_width.saturating_sub(written as usize),
+            &text[plain_start..],
+            base,
+        );
+    }
+    written
 }
 
 fn render_inspect_line(
@@ -4068,4 +4083,46 @@ fn wrap_text_chunks(s: &str, max_width: usize) -> Vec<String> {
         chunks.push(current);
     }
     chunks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{ColorMode, ThemeKind};
+
+    fn fg_at(buf: &Buffer, x: u16, y: u16) -> Color {
+        buf.cell((x, y)).expect("buffer cell").fg
+    }
+
+    #[test]
+    fn log_highlight_uses_semantic_token_colors() {
+        let theme = Theme::new(ThemeKind::Dark, ColorMode::Truecolor);
+        let base = Style::default()
+            .bg(theme.canvas)
+            .fg(theme.syntax(SyntaxToken::Plain));
+        let text = "user=alice count=42 https://x.test/a ERROR";
+        let mut buf = Buffer::empty(Rect::new(0, 0, 80, 1));
+
+        write_log_text(&mut buf, 0, 0, 80, text, base, &theme);
+
+        assert_eq!(fg_at(&buf, 0, 0), theme.syntax(SyntaxToken::Function));
+        assert_eq!(fg_at(&buf, 5, 0), theme.syntax(SyntaxToken::Plain));
+        assert_eq!(fg_at(&buf, 17, 0), theme.syntax(SyntaxToken::Number));
+        assert_eq!(fg_at(&buf, 20, 0), theme.syntax(SyntaxToken::Type));
+        assert_eq!(fg_at(&buf, 37, 0), theme.syntax(SyntaxToken::Keyword));
+    }
+
+    #[test]
+    fn log_highlight_never_writes_past_the_clip() {
+        let theme = Theme::new(ThemeKind::Dark, ColorMode::Truecolor);
+        let base = Style::default()
+            .bg(theme.canvas)
+            .fg(theme.syntax(SyntaxToken::Plain));
+        let mut buf = Buffer::empty(Rect::new(0, 0, 80, 1));
+
+        write_log_text(&mut buf, 0, 0, 6, "user=alice count=42", base, &theme);
+
+        assert_eq!(buf.cell((5, 0)).unwrap().symbol(), "a");
+        assert_eq!(buf.cell((6, 0)).unwrap().symbol(), " ");
+    }
 }

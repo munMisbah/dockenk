@@ -78,6 +78,7 @@ Menggabungkan pemantauan log dan pemeriksaan konfigurasi mendalam dalam tiga tab
    - Streaming `stdout` dan `stderr` real-time dengan pembeda visual dan timestamp opsional (`t`).
    - **Ring Buffer Terbatas:** Menyimpan hingga batas baris terkonfigurasi di memori (default 10.000 baris) agar penggunaan RAM tetap datar pada container yang berjalan berhari-hari.
    - **Live Filter & Search (`Ctrl+F` / `/`):** Menyaring atau menyorot baris log yang cocok secara instan dengan penghitung kecocokan (`match counter`).
+   - **Highlight Sintaks Log:** Setiap baris log (teks biasa maupun JSON) diwarnai per token — key `key=`/`"key":`, string, angka/satuan, level log, HTTP verb, URL/path, timestamp, dan tanda baca — memakai token semantik tema yang sama dengan Inspector. Pada `--colors none` atau tema `Terminal`, highlight otomatis kehilangan warna dan menyisakan atribut teks tanpa mengubah isi baris.
    - **JSON Pretty-Print Toggle (`j`):** Mendeteksi baris log berformat JSON (structured logging) dan merapikannya dengan pewarnaan key/value semantik tanpa merusak baris teks biasa.
    - **Follow Lock (`f`):** Mengunci auto-scroll ke baris terbaru (`tail -f`); otomatis tertahan (*paused*) saat pengguna menggulir ke atas via keyboard atau mouse wheel, dan aktif kembali saat kembali ke dasar buffer atau menekan `f`.
    - **Seleksi & Copy Baris:** Klik baris log atau `Shift+Up/Down` memilih baris (marker `▸`), lalu `y` menyalin teks asli baris tersebut via OSC 52.
