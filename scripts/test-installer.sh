@@ -63,4 +63,8 @@ updated=$(DONK_RELEASES_API=$base/latest.json bash "$tmp/installer.sh" --update 
 grep -q 'Update tersedia: 0.1.0 -> 9.9.9' <<<"$updated" || { echo "Update gagal: $updated" >&2; exit 1; }
 [[ $("$prefix/bin/donk" --version) == 'donk 0.1.0' ]]
 
-echo 'PASS installer: remote bundle install, --skip-config, --check, dan --update'
+printf '{"tag_name":"v0.0.1"}\n' > "$serve/latest.json"
+older=$(DONK_RELEASES_API=$base/latest.json bash "$tmp/installer.sh" --check --prefix "$prefix")
+grep -q 'lebih baru dari Release 0.0.1' <<<"$older" || { echo "Guard downgrade gagal: $older" >&2; exit 1; }
+
+echo 'PASS installer: remote bundle install, --skip-config, --check, --update, guard downgrade'

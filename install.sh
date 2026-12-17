@@ -134,6 +134,11 @@ if [[ $mode != install ]]; then
         printf 'donk %s sudah versi terbaru\n' "$current"
         exit 0
     fi
+    newest=$(printf '%s\n%s\n' "$current" "$latest_num" | sort -V | tail -n 1)
+    if [[ $newest == "$current" ]]; then
+        printf 'donk %s lebih baru dari Release %s; tidak ada update\n' "$current" "$latest_num"
+        exit 0
+    fi
     printf 'Update tersedia: %s -> %s\n' "$current" "$latest_num"
     [[ $mode == check ]] && exit 0
     replace=1
