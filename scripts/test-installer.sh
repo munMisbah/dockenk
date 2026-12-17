@@ -10,6 +10,8 @@ while (($#)); do
     esac
 done
 [[ -n $binary && -x $binary ]] || { echo 'Usage: test-installer.sh --binary PATH' >&2; exit 2; }
+current=$("$binary" --version)
+current=${current#donk }
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 tmp=$(mktemp -d)
@@ -25,7 +27,7 @@ prefix=$tmp/prefix
 mkdir -p "$serve" "$tmp/config" "$tmp/home"
 scripts/package.sh --binary "$binary" --output "$serve" >/dev/null
 install -m 644 -- "$repo/install.sh" "$tmp/installer.sh"
-printf '{"tag_name":"v0.1.0"}\n' > "$serve/latest.json"
+printf '{"tag_name":"v%s"}\n' "$current" > "$serve/latest.json"
 
 python3 - "$serve" "$tmp/port" <<'PY' &
 import http.server, os, sys
@@ -49,7 +51,7 @@ export HOME=$tmp/home XDG_CONFIG_HOME=$tmp/config
 
 bash "$tmp/installer.sh" --prefix "$prefix" --skip-config --theme dark --icons ascii >/dev/null
 version=$("$prefix/bin/donk" --version)
-[[ $version == 'donk 0.1.0' ]] || { echo "Versi tak terduga: $version" >&2; exit 1; }
+[[ $version == "donk $current" ]] || { echo "Versi tak terduga: $version" >&2; exit 1; }
 [[ ! -e $tmp/config/dockenk/config.toml ]] || { echo 'Installer menulis config saat --skip-config' >&2; exit 1; }
 
 check=$(DONK_RELEASES_API=$base/latest.json bash "$tmp/installer.sh" --check --prefix "$prefix")
@@ -57,11 +59,11 @@ grep -q 'sudah versi terbaru' <<<"$check" || { echo "Check gagal: $check" >&2; e
 
 printf '{"tag_name":"v9.9.9"}\n' > "$serve/latest.json"
 update=$(DONK_RELEASES_API=$base/latest.json bash "$tmp/installer.sh" --check --prefix "$prefix")
-grep -q 'Update tersedia: 0.1.0 -> 9.9.9' <<<"$update" || { echo "Check update gagal: $update" >&2; exit 1; }
+grep -q "Update tersedia: $current -> 9.9.9" <<<"$update" || { echo "Check update gagal: $update" >&2; exit 1; }
 
 updated=$(DONK_RELEASES_API=$base/latest.json bash "$tmp/installer.sh" --update --prefix "$prefix")
-grep -q 'Update tersedia: 0.1.0 -> 9.9.9' <<<"$updated" || { echo "Update gagal: $updated" >&2; exit 1; }
-[[ $("$prefix/bin/donk" --version) == 'donk 0.1.0' ]]
+grep -q "Update tersedia: $current -> 9.9.9" <<<"$updated" || { echo "Update gagal: $updated" >&2; exit 1; }
+[[ $("$prefix/bin/donk" --version) == "donk $current" ]]
 
 printf '{"tag_name":"v0.0.1"}\n' > "$serve/latest.json"
 older=$(DONK_RELEASES_API=$base/latest.json bash "$tmp/installer.sh" --check --prefix "$prefix")

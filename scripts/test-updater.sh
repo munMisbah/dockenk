@@ -10,6 +10,8 @@ while (($#)); do
     esac
 done
 [[ -n $binary && -x $binary ]] || { echo 'Usage: test-updater.sh --binary PATH' >&2; exit 2; }
+current=$("$binary" --version)
+current=${current#donk }
 
 tmp=$(mktemp -d)
 server_pid=
@@ -26,16 +28,17 @@ printf 'replacement-binary-content\n' > "$serve/good/donk-linux-x86_64"
 printf 'tampered-payload\n' > "$serve/bad/donk-linux-x86_64"
 cp "$serve/good/donk-linux-x86_64.sha256" "$serve/bad/donk-linux-x86_64.sha256"
 
-python3 - "$serve" "$tmp/port" <<'PY' &
+python3 - "$serve" "$tmp/port" "$current" <<'PY' &
 import http.server, json, os, sys
 
 os.chdir(sys.argv[1])
 port_file = sys.argv[2]
+current = sys.argv[3]
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         release = {
-            "/up-to-date.json": ("v0.1.0", "good"),
+            "/up-to-date.json": (f"v{current}", "good"),
             "/update.json": ("v9.9.9", "good"),
             "/bad.json": ("v9.9.9", "bad"),
         }.get(self.path)
@@ -101,7 +104,7 @@ grep -q 'sudah versi terbaru' <<<"$up_to_date" || { echo "Check up-to-date gagal
 [[ $(sha256sum "$tmp/donk" | cut -d' ' -f1) == "$original" ]] || { echo 'Binary berubah saat up-to-date' >&2; exit 1; }
 
 available=$(DOCKENK_UPDATE_API=$base/update.json "$tmp/donk" update --check 2>&1)
-grep -q 'Update tersedia: 0.1.0 -> 9.9.9' <<<"$available" || { echo "Check update gagal: $available" >&2; exit 1; }
+grep -q "Update tersedia: $current -> 9.9.9" <<<"$available" || { echo "Check update gagal: $available" >&2; exit 1; }
 [[ $(sha256sum "$tmp/donk" | cut -d' ' -f1) == "$original" ]] || { echo 'Binary berubah saat --check' >&2; exit 1; }
 
 cp "$binary" "$tmp/donk-bad"
