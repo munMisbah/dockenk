@@ -71,6 +71,28 @@ donk --no-config                           # abaikan config.toml pengguna untuk 
 | `--save-config` | Flag boolean | Tulis preferensi visual CLI ke file konfigurasi lalu keluar |
 | `--no-config` | Flag boolean | Jalankan aplikasi dengan pengaturan bawaan tanpa membaca/menulis file konfigurasi |
 
+### Instalasi & Update
+
+Installer mengunduh aset Release terbaru, memverifikasi checksum `sha256`, lalu memasang `donk` beserta `config.toml.example` tanpa menimpa konfigurasi lama:
+
+```sh
+# public repo: pasang ke ~/.local
+curl -fsSL https://github.com/munMisbah/dockenk/releases/latest/download/install.sh | bash
+
+# prefix eksplisit / tanpa config
+curl -fsSL https://github.com/munMisbah/dockenk/releases/latest/download/install.sh \
+  | bash -s -- --prefix "$HOME/.local" --skip-config
+
+# cek dan update
+curl -fsSL https://github.com/munMisbah/dockenk/releases/latest/download/install.sh | bash -s -- --check
+curl -fsSL https://github.com/munMisbah/dockenk/releases/latest/download/install.sh | bash -s -- --update
+
+# pin versi tertentu
+curl -fsSL https://github.com/munMisbah/dockenk/releases/latest/download/install.sh | bash -s -- --version v0.1.0
+```
+
+`--check` hanya membandingkan versi terpasang dengan tag Release terbaru; `--update` memasang ulang hanya bila berbeda dan memakai `--replace` sehingga biner lama diganti. Untuk repo privat, set `GITHUB_TOKEN` (scope `Contents: read`) dan jalankan installer dengan token tersebut; satu-liner `curl` juga memerlukan header Authorization. Tanpa jaringan, paket `donk-linux-x86_64.tar.gz` dapat diunduh manual lalu diekstrak dan `install.sh` di dalamnya dijalankan.
+
 ## Interaksi & Shortcut
 
 Shortcut satu karakter aktif saat kartu dashboard normal fokus; `q` tetap menjadi karakter biasa di filter, input teks, dan **Floating PTY Bash Terminal**. Saat PTY aktif, input keyboard (termasuk `Ctrl+Q`) diteruskan ke shell kecuali `Ctrl+G` untuk hide, `F1` untuk bantuan, serta `Shift+PageUp/PageDown` untuk scrollback; gunakan `exit` atau `Ctrl+D` untuk menutup shell. Di modal Help, `q` menutup bantuan dan kembali ke konteks sebelumnya. Layar guard kecil tetap memakai `Ctrl+Q` untuk keluar.

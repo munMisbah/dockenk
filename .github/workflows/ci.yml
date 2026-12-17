@@ -130,6 +130,9 @@ jobs:
             --checksum target/dist/donk-linux-x86_64.tar.gz.sha256 \
             --expected-version "$PACKAGE_VERSION"
 
+      - name: Test installer and updater against local fixture
+        run: bash scripts/test-installer.sh --binary target/release/donk
+
       - name: Smoke test installer
         run: |
           smoke=$(mktemp -d)
