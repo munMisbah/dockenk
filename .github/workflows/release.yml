@@ -89,6 +89,15 @@ jobs:
             "Cek/upgrade lewat installer:" \
             "  curl -fsSL https://github.com/$REPOSITORY/releases/latest/download/install.sh | bash -s -- --check" \
             "  curl -fsSL https://github.com/$REPOSITORY/releases/latest/download/install.sh | bash -s -- --update")
+          for asset in install.sh artifact/donk-linux-x86_64 \
+            artifact/donk-linux-x86_64.sha256 \
+            artifact/donk-linux-x86_64.tar.gz \
+            artifact/donk-linux-x86_64.tar.gz.sha256; do
+            [[ -f "$asset" ]] || {
+              echo "Aset rilis hilang: $asset" >&2
+              exit 1
+            }
+          done
           gh release create "$TAG" \
             install.sh artifact/donk-linux-x86_64.tar.gz artifact/donk-linux-x86_64.tar.gz.sha256 \
             artifact/donk-linux-x86_64 artifact/donk-linux-x86_64.sha256 \

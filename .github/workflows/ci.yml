@@ -167,6 +167,8 @@ jobs:
         with:
           name: donk-linux-x86_64-${{ github.sha }}
           path: |
+            target/dist/donk-linux-x86_64
+            target/dist/donk-linux-x86_64.sha256
             target/dist/donk-linux-x86_64.tar.gz
             target/dist/donk-linux-x86_64.tar.gz.sha256
           if-no-files-found: error
