@@ -336,6 +336,7 @@ fn inspect_lines_expose_structured_fields_and_attachment_metadata() {
         privileged: true,
         added_capabilities: vec!["SYS_TIME".into()],
         healthcheck: "CMD true".into(),
+        health_status: "healthy".into(),
         restart_policy: "always".into(),
         ports: vec!["0.0.0.0:8080->80/tcp".into()],
         networks: vec![NetworkAttachment {
@@ -362,7 +363,8 @@ fn inspect_lines_expose_structured_fields_and_attachment_metadata() {
         "User       : 1000",
         "Privileged : yes",
         "CapAdd     : SYS_TIME",
-        "Health     : CMD true",
+        "HealthCmd  : CMD true",
+        "Health     : healthy",
         "0.0.0.0:8080->80/tcp",
         "ipv6=fd00::4",
         "dns=api,api.local",
@@ -426,4 +428,184 @@ fn log_filter_title_reports_the_match_count() {
     app.logs.set_filter("zzz");
     let empty = rendered_text(&mut app, 120, 36);
     assert!(empty.contains("\"zzz\" · 0 matches"), "{empty}");
+}
+
+fn container(id: &str, name: &str, state: &str, status: &str) -> ContainerSummary {
+    ContainerSummary {
+        id: format!("id-{id}"),
+        short_id: id.to_string(),
+        name: name.to_string(),
+        image: "nginx:latest".to_string(),
+        state: state.to_string(),
+        status: status.to_string(),
+        healthy_or_zero_exit: state == "running",
+        ports_summary: if state == "running" {
+            ":8080->80/tcp".to_string()
+        } else {
+            String::new()
+        },
+        compose_project: None,
+        compose_service: None,
+        compose_working_dir: None,
+        compose_config_files: None,
+    }
+}
+
+#[test]
+fn explorer_quick_filter_narrows_and_jumps_to_the_first_match() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.containers = vec![
+        container("aaaa", "api-gateway", "running", "Up 2 hours"),
+        container("bbbb", "postgres-main", "running", "Up 2 hours"),
+        container("cccc", "worker-ocr", "exited", "Exited (0) 5 minutes ago"),
+    ];
+    app.standalone_expanded = true;
+    app.rebuild_explorer_items();
+    draw(&mut app, 120, 36);
+
+    app.handle_key(key(KeyCode::Char('/')));
+    assert!(app.explorer_filter_editing);
+    for ch in "post".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    let names: Vec<String> = app
+        .explorer_items
+        .iter()
+        .filter_map(|item| match item {
+            ExplorerItem::Container(index) => Some(app.containers[*index].name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, vec!["postgres-main"]);
+
+    app.handle_key(key(KeyCode::Enter));
+    assert!(!app.explorer_filter_editing);
+    assert_eq!(app.selected_container_id.as_deref(), Some("id-bbbb"));
+
+    draw(&mut app, 120, 36);
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Esc));
+    assert!(!app.explorer_filter_editing);
+    assert!(app.explorer_filter.text().is_empty());
+    assert_eq!(
+        app.explorer_items
+            .iter()
+            .filter(|item| matches!(item, ExplorerItem::Container(_)))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn explorer_filter_chip_opens_the_editor() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.containers = vec![container("aaaa", "api-gateway", "running", "Up 2 hours")];
+    app.rebuild_explorer_items();
+    draw(&mut app, 120, 36);
+    let chip = app
+        .hits
+        .explorer_filter
+        .expect("Explorer title renders a filter chip");
+    click_at(&mut app, chip.x + 1, chip.y);
+    assert!(app.explorer_filter_editing);
+}
+
+#[test]
+fn lifecycle_shortcuts_refuse_mismatched_states_without_dispatching() {
+    let (tx, mut rx) = mpsc::channel(8);
+    let mut app = App::new(Options::default(), None, true, None, Some(tx));
+    app.containers = vec![
+        container("aaaa", "api-gateway", "running", "Up 2 hours"),
+        container("cccc", "worker-ocr", "exited", "Exited (0) 5 minutes ago"),
+    ];
+    app.standalone_expanded = true;
+    app.rebuild_explorer_items();
+    app.explorer_selected = app
+        .explorer_items
+        .iter()
+        .position(|item| matches!(item, ExplorerItem::Container(0)))
+        .unwrap();
+    app.sync_selection_from_explorer();
+    while rx.try_recv().is_ok() {}
+
+    // Start on an already-running container is refused.
+    app.handle_key(key(KeyCode::Char('s')));
+    assert!(rx.try_recv().is_err());
+    assert!(app.status_message.contains("already running"));
+
+    // Stop on an exited container is refused.
+    app.explorer_selected = app
+        .explorer_items
+        .iter()
+        .position(|item| matches!(item, ExplorerItem::Container(1)))
+        .unwrap();
+    app.sync_selection_from_explorer();
+    while rx.try_recv().is_ok() {}
+    app.handle_key(key(KeyCode::Char('x')));
+    assert!(rx.try_recv().is_err());
+    assert!(app.status_message.contains("not running"));
+
+    // Pause on an exited container is refused too.
+    app.handle_key(key(KeyCode::Char('u')));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn helper_pause_and_kill_chips_match_their_keys() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.containers = vec![container("aaaa", "api-gateway", "running", "Up 2 hours")];
+    app.rebuild_explorer_items();
+    app.explorer_selected = app
+        .explorer_items
+        .iter()
+        .position(|item| matches!(item, ExplorerItem::Container(0)))
+        .unwrap();
+    app.sync_selection_from_explorer();
+    draw(&mut app, 160, 36);
+
+    let pause = app
+        .hits
+        .helper
+        .iter()
+        .find(|(_, event)| event.code == KeyCode::Char('u'))
+        .map(|(rect, _)| *rect)
+        .expect("pause chip");
+    click_at(&mut app, pause.x, pause.y);
+    assert!(
+        app.status_message.contains("Pausing"),
+        "{}",
+        app.status_message
+    );
+
+    draw(&mut app, 160, 36);
+    let kill = app
+        .hits
+        .helper
+        .iter()
+        .find(|(_, event)| event.code == KeyCode::Char('K'))
+        .map(|(rect, _)| *rect)
+        .expect("kill chip");
+    click_at(&mut app, kill.x, kill.y);
+    assert!(matches!(app.modal, Modal::ConfirmDestructive(_)));
+}
+
+#[test]
+fn explorer_rows_show_exit_status_and_stats_show_health() {
+    let mut app = App::new(Options::default(), None, true, None, None);
+    app.containers = vec![
+        container("aaaa", "api-gateway", "running", "Up 2 hours"),
+        container("cccc", "worker-ocr", "exited", "Exited (0) 5 minutes ago"),
+    ];
+    app.standalone_expanded = true;
+    app.rebuild_explorer_items();
+    app.selected_container_id = Some("id-aaaa".to_string());
+    app.inspect.health_status = "healthy".to_string();
+
+    let explorer_text = rendered_text(&mut app, 140, 40);
+    assert!(explorer_text.contains("Exited (0)"), "exit status missing");
+
+    app.focused_pane = PaneId::LiveStats;
+    app.zoomed_pane = Some(PaneId::LiveStats);
+    let stats_text = rendered_text(&mut app, 140, 40);
+    assert!(stats_text.contains("Health: healthy"), "health row missing");
 }

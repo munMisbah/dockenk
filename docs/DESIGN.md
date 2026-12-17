@@ -361,7 +361,7 @@ Menekan `Alt+P` dari kartu Bento mana pun membuka modal **Appearance** (minimum 
 ## 7. Katalog Lengkap Shortcut Runtime
 
 Helper bar di bagian paling bawah (`1 baris`) selalu memprioritaskan chip inti yang muat pada lebar 80 kolom. Urutan chip sengaja menaruh aksi operasional lebih dulu agar tetap terlihat pada terminal sempit:
-`[s] Start · [x] Stop · [r] Restart · [d] Remove · [b] Bash · [c] Compose · [p] Pull · [z] Zoom · [F1] All · [Ctrl+Q] Quit`
+`[s] Start · [x] Stop · [r] Restart · [u] Pause · [K] Kill · [d] Remove · [b] Bash · [c] Compose · [p] Pull · [z] Zoom · [F1] All · [Ctrl+Q] Quit`
 Chip yang tidak muat utuh tidak dirender dan tidak mendaftarkan hit region, sehingga klik hanya berlaku pada chip yang benar-benar terlihat.
 Seluruh shortcut lengkap di bawah ini dikelompokkan secara identik pada modal **`F1` (Help)** dan output CLI `donk --help`:
 
@@ -393,6 +393,7 @@ Seluruh shortcut lengkap di bawah ini dikelompokkan secara identik pada modal **
 | `Up` / `Down` atau `j` / `k` | Navigasi baris tree Compose stack dan container |
 | `Right` / `Left` atau `Space` | Expand / collapse node Compose project atau grup `standalone` |
 | `Enter` | Expand / collapse pada header grup Compose, atau fokuskan/tampilkan detail pada container terpilih |
+| `/` atau klik chip `Filter` di header kartu | Filter daftar berdasarkan nama/image/state/project; `Enter` melompat ke container pertama yang cocok, `Esc` membersihkan filter |
 | `s` | **Start** container atau seluruh stack Compose terpilih |
 | `x` / `S` | **Stop** container atau seluruh stack Compose terpilih |
 | `r` | **Restart** container atau stack Compose terpilih |

@@ -277,6 +277,7 @@ pub struct RenderHits {
     pub helper: Vec<(Rect, KeyEvent)>,
     pub tabs: Vec<(Rect, InspectorTab)>,
     pub filter: Option<Rect>,
+    pub explorer_filter: Option<Rect>,
     pub rails: Vec<ScrollRail>,
 }
 
@@ -308,6 +309,8 @@ pub struct App {
     pub explorer_items: Vec<ExplorerItem>,
     pub explorer_selected: usize,
     pub explorer_scroll: usize,
+    pub explorer_filter: Field,
+    pub explorer_filter_editing: bool,
 
     pub selected_container_id: Option<String>,
     pub selection_gen: u64,
@@ -410,6 +413,8 @@ impl App {
             explorer_items: Vec::new(),
             explorer_selected: 0,
             explorer_scroll: 0,
+            explorer_filter: Field::default(),
+            explorer_filter_editing: false,
 
             selected_container_id: None,
             selection_gen: 0,
@@ -659,6 +664,7 @@ impl App {
             privileged: false,
             added_capabilities: vec!["NET_BIND_SERVICE".to_string()],
             healthcheck: "CMD-SHELL curl -f http://localhost/ || exit 1".to_string(),
+            health_status: "healthy".to_string(),
             restart_policy: "unless-stopped".to_string(),
         };
 
@@ -888,7 +894,7 @@ impl App {
                 if generation != self.selection_gen {
                     return;
                 }
-                self.inspect = detail;
+                self.inspect = *detail;
                 self.env_scroll = 0;
                 self.env_selected = 0;
                 self.inspect_scroll = 0;
@@ -1047,7 +1053,7 @@ impl App {
         }
 
         // Modal entry points do not depend on the dashboard viewport.
-        if !self.filter_editing {
+        if !self.filter_editing && !self.explorer_filter_editing {
             if key.code == KeyCode::F(1)
                 || (key.code == KeyCode::Char('?')
                     && !key.modifiers.contains(KeyModifiers::CONTROL)
@@ -1081,6 +1087,12 @@ impl App {
                 self.filter_editing = false;
                 self.zoomed_pane = None;
             }
+            return;
+        }
+
+        // Inline Explorer quick-filter editing mode.
+        if self.explorer_filter_editing {
+            self.handle_explorer_filter_key(key);
             return;
         }
 
@@ -1461,6 +1473,16 @@ impl App {
         let Some(pane_rect) = geom.pane_rect(pane) else {
             return;
         };
+        if row == pane_rect.y
+            && pane == PaneId::Explorer
+            && self
+                .hits
+                .explorer_filter
+                .is_some_and(|rect| rect.contains((col, row).into()))
+        {
+            self.begin_explorer_filter();
+            return;
+        }
         // The card header (top border row) is the zoom affordance: clicking it
         // focuses the card and toggles zoom, mirroring the `z` shortcut.
         if row == pane_rect.y {
@@ -1470,6 +1492,7 @@ impl App {
         }
         self.focused_pane = pane;
         self.filter_editing = false;
+        self.explorer_filter_editing = false;
 
         let content_rect = inner(pane_rect);
         if col < content_rect.x
@@ -1552,6 +1575,51 @@ impl App {
             }
             PaneId::NetworksMounts => self.handle_resource_card_click(mouse, pane_rect),
             PaneId::LiveStats => {}
+        }
+    }
+
+    fn begin_explorer_filter(&mut self) {
+        self.focused_pane = PaneId::Explorer;
+        self.explorer_filter_editing = true;
+        self.geometry_valid = false;
+    }
+
+    fn jump_to_first_explorer_match(&mut self) {
+        if self.explorer_filter.text().trim().is_empty() {
+            return;
+        }
+        if let Some(index) = self
+            .explorer_items
+            .iter()
+            .position(|item| matches!(item, ExplorerItem::Container(_)))
+        {
+            self.explorer_selected = index;
+            self.geometry_valid = false;
+            self.ensure_explorer_selection_visible();
+            self.sync_selection_from_explorer();
+        }
+    }
+
+    fn handle_explorer_filter_key(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Esc {
+            self.explorer_filter_editing = false;
+            self.explorer_filter.clear();
+            self.rebuild_explorer_items();
+            self.geometry_valid = false;
+            return;
+        }
+        if key.code == KeyCode::Enter {
+            self.explorer_filter_editing = false;
+            self.jump_to_first_explorer_match();
+            return;
+        }
+        if key.code == KeyCode::F(1) {
+            self.open_help(None);
+            return;
+        }
+        if handle_field_key(&mut self.explorer_filter, key) {
+            self.rebuild_explorer_items();
+            self.jump_to_first_explorer_match();
         }
     }
 
@@ -1714,7 +1782,8 @@ impl App {
                     detail.added_capabilities.join(",")
                 }
             ),
-            format!("Health     : {}", detail.healthcheck),
+            format!("HealthCmd  : {}", detail.healthcheck),
+            format!("Health     : {}", detail.health_status),
         ];
         if !detail.ports.is_empty() {
             lines.push("Ports:".to_string());
@@ -2455,6 +2524,9 @@ impl App {
 
     fn handle_explorer_key(&mut self, key: KeyEvent) {
         match key.code {
+            KeyCode::Char('/') => {
+                self.begin_explorer_filter();
+            }
             KeyCode::Up | KeyCode::Char('k') => {
                 if self.explorer_selected > 0 {
                     self.explorer_selected -= 1;
@@ -3129,6 +3201,18 @@ impl App {
                 ExplorerItem::Container(index) => {
                     let c = &self.containers[index];
                     let safe = sanitize_untrusted_text(&c.name);
+                    let state = c.state.to_ascii_lowercase();
+                    if state == "running" || state == "restarting" {
+                        self.status_message = format!("Container '{safe}' is already running");
+                        self.status_is_error = false;
+                        return;
+                    }
+                    if state == "paused" {
+                        self.status_message =
+                            format!("Container '{safe}' is paused; press [u] to unpause");
+                        self.status_is_error = false;
+                        return;
+                    }
                     self.send_cmd(BackendCommand::ContainerLifecycle {
                         container_id: c.id.clone(),
                         action: LifecycleAction::Start,
@@ -3155,6 +3239,12 @@ impl App {
                 ExplorerItem::Container(index) => {
                     let c = &self.containers[index];
                     let safe = sanitize_untrusted_text(&c.name);
+                    let state = c.state.to_ascii_lowercase();
+                    if state != "running" && state != "paused" && state != "restarting" {
+                        self.status_message = format!("Container '{safe}' is not running");
+                        self.status_is_error = false;
+                        return;
+                    }
                     self.send_cmd(BackendCommand::ContainerLifecycle {
                         container_id: c.id.clone(),
                         action: LifecycleAction::Stop,
@@ -3215,6 +3305,15 @@ impl App {
     fn trigger_explorer_pause_unpause(&mut self) {
         if let Some(c) = self.selected_explorer_container() {
             let is_paused = c.state.eq_ignore_ascii_case("paused");
+            if !is_paused && !c.state.eq_ignore_ascii_case("running") {
+                self.status_message = format!(
+                    "Only running containers can be paused ('{}' is {})",
+                    sanitize_untrusted_text(&c.name),
+                    sanitize_untrusted_text(&c.state)
+                );
+                self.status_is_error = false;
+                return;
+            }
             let action = if is_paused {
                 LifecycleAction::Unpause
             } else {
@@ -3271,15 +3370,116 @@ impl App {
     }
 
     fn rebuild_explorer_items(&mut self) {
-        self.explorer_items = group_containers(
-            &self.containers,
-            &self.expanded_projects,
-            self.standalone_expanded,
-        );
+        let query = self.explorer_filter.text().trim().to_ascii_lowercase();
+        if query.is_empty() {
+            self.explorer_items = group_containers(
+                &self.containers,
+                &self.expanded_projects,
+                self.standalone_expanded,
+            );
+        } else {
+            self.explorer_items = self.filtered_explorer_items(&query);
+        }
         if self.explorer_selected >= self.explorer_items.len() {
             self.explorer_selected = self.explorer_items.len().saturating_sub(1);
         }
         self.ensure_explorer_selection_visible();
+    }
+
+    /// Groups matching containers while keeping indices into `self.containers`
+    /// valid; every group is expanded so matches remain visible while filtering.
+    fn filtered_explorer_items(&self, query: &str) -> Vec<ExplorerItem> {
+        let mut expanded: HashSet<String> = self.expanded_projects.clone();
+        for c in &self.containers {
+            if let Some(project) = &c.compose_project {
+                expanded.insert(project.clone());
+            }
+        }
+        let raw = group_containers(&self.containers, &expanded, true);
+        let matches = |index: usize| {
+            let c = &self.containers[index];
+            [
+                c.name.as_str(),
+                c.image.as_str(),
+                c.state.as_str(),
+                c.short_id.as_str(),
+                c.compose_project.as_deref().unwrap_or(""),
+                c.compose_service.as_deref().unwrap_or(""),
+                c.status.as_str(),
+            ]
+            .iter()
+            .any(|value| value.to_ascii_lowercase().contains(query))
+        };
+        let running = |index: usize| self.containers[index].state.eq_ignore_ascii_case("running");
+
+        let mut items = Vec::new();
+        let mut cursor = 0;
+        while cursor < raw.len() {
+            match &raw[cursor] {
+                ExplorerItem::ComposeHeader {
+                    project,
+                    working_dir,
+                    ..
+                } => {
+                    let mut children = Vec::new();
+                    let mut next = cursor + 1;
+                    while next < raw.len() {
+                        let ExplorerItem::Container(index) = raw[next] else {
+                            break;
+                        };
+                        if matches(index) {
+                            children.push(ExplorerItem::Container(index));
+                        }
+                        next += 1;
+                    }
+                    if project.to_ascii_lowercase().contains(query) || !children.is_empty() {
+                        let running_count = children
+                            .iter()
+                            .filter(
+                                |item| matches!(item, ExplorerItem::Container(i) if running(*i)),
+                            )
+                            .count();
+                        items.push(ExplorerItem::ComposeHeader {
+                            project: project.clone(),
+                            working_dir: working_dir.clone(),
+                            running: running_count,
+                            total: children.len(),
+                            expanded: true,
+                        });
+                        items.extend(children);
+                    }
+                    cursor = next;
+                }
+                ExplorerItem::StandaloneHeader { .. } => {
+                    let mut children = Vec::new();
+                    let mut next = cursor + 1;
+                    while next < raw.len() {
+                        let ExplorerItem::Container(index) = raw[next] else {
+                            break;
+                        };
+                        if matches(index) {
+                            children.push(ExplorerItem::Container(index));
+                        }
+                        next += 1;
+                    }
+                    if !children.is_empty() {
+                        items.push(ExplorerItem::StandaloneHeader {
+                            count: children.len(),
+                            expanded: true,
+                        });
+                        items.extend(children);
+                    }
+                    cursor = next;
+                }
+                ExplorerItem::Container(index) => {
+                    if matches(*index) {
+                        items.push(ExplorerItem::Container(*index));
+                    }
+                    cursor += 1;
+                }
+            }
+        }
+        items
     }
 
     fn sync_selection_from_explorer(&mut self) {

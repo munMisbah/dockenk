@@ -75,8 +75,12 @@ const EXPLORER_ITEMS: &[HelpItem] = &[
         description: "Toggle Compose group or inspect selected container",
     },
     HelpItem {
+        key: "/",
+        description: "Filter Explorer containers (name/image/state); Enter jumps to the first match, Esc clears",
+    },
+    HelpItem {
         key: "s",
-        description: "Start selected container or Compose stack",
+        description: "Start selected container or Compose stack (refused when already running)",
     },
     HelpItem {
         key: "x / S",

@@ -276,9 +276,18 @@ def mouse_parity(app):
     app.until(PULL_TITLE.encode())
     app.send(b"\x1b")
     closed(app, PULL_TITLE)
+    app.click_text("Filter")
+    app.until(b"Filter: ")
+    app.send(b"zzz")
+    app.until(b"(no containers)")
+    app.send(b"\x1b")
+    app.wait_for(
+        lambda: "Filter: " not in app.screen.text() and "(no containers)" not in app.screen.text(),
+        "explorer filter cleared",
+    )
     app.send(b"3")
     app.until(b"Live Logs & Inspector")
-    app.click_text("Filter")
+    app.send(b"\x06")
     app.until(b"Filter: ")
     app.send(b"\x1b")
     app.wait_for(lambda: "Filter: " not in app.screen.text(), "filter editor closed")

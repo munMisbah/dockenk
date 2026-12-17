@@ -639,20 +639,81 @@ fn draw_explorer_card(frame: &mut Frame, area: Rect, app: &App, hits: &mut Rende
     let icons = app.options.icons;
     let focused = app.focused_pane == PaneId::Explorer;
 
+    let inside = inner(area);
+    let filter_label = format!("{} Filter ", theme::chrome_icon(ChromeIcon::Search, icons));
+    let filter_label_w = UnicodeWidthStr::width(filter_label.as_str()) as u16;
+    let filter_chip = (!inside.is_empty() && inside.width >= filter_label_w + 8).then_some(());
+    let right_title = filter_chip.map(|()| {
+        Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                filter_label.clone(),
+                Style::default().bg(theme.canvas).fg(theme.muted),
+            ),
+            Span::raw(" "),
+        ])
+        .alignment(Alignment::Right)
+    });
+
     render_card_frame(
         frame,
         area,
         PaneId::Explorer,
         format!("Explorer ({})", app.containers.len()),
-        None,
+        right_title,
         app,
     );
 
-    let inside = inner(area);
     if inside.is_empty() {
         return;
     }
-    let (rows_rect, rail_opt) = scroll_rows(inside);
+    if filter_chip.is_some() {
+        hits.explorer_filter = Some(Rect::new(
+            area.right().saturating_sub(filter_label_w + 3),
+            area.y,
+            filter_label_w,
+            1,
+        ));
+    }
+
+    let mut list_area = inside;
+    if (app.explorer_filter_editing || !app.explorer_filter.text().trim().is_empty())
+        && inside.height >= 2
+    {
+        let buf = frame.buffer_mut();
+        let bar_style = Style::default().bg(theme.canvas).fg(theme.fg);
+        fill_rect(
+            buf,
+            Rect::new(inside.x, inside.y, inside.width, 1),
+            bar_style,
+        );
+        let prefix = format!(
+            " {} Filter: ",
+            theme::chrome_icon(ChromeIcon::Search, icons)
+        );
+        let prefix_w = UnicodeWidthStr::width(prefix.as_str()) as u16;
+        write_clipped(
+            buf,
+            inside.x,
+            inside.y,
+            inside.width as usize,
+            &prefix,
+            Style::default()
+                .bg(theme.canvas)
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        );
+        let field_rect = Rect::new(
+            inside.x.saturating_add(prefix_w),
+            inside.y,
+            inside.width.saturating_sub(prefix_w + 1),
+            1,
+        );
+        render_field_inline(buf, field_rect, &app.explorer_filter, true, theme, icons);
+        list_area = Rect::new(inside.x, inside.y + 1, inside.width, inside.height - 1);
+    }
+
+    let (rows_rect, rail_opt) = scroll_rows(list_area);
     if let Some(rail) = rail_opt {
         let view = usize::from(rows_rect.height);
         let total = app.explorer_items.len();
@@ -919,14 +980,17 @@ fn draw_explorer_card(frame: &mut Frame, area: Rect, app: &App, hits: &mut Rende
                         x = x.saturating_add(slot_w + 1).min(right);
                     }
 
-                    // Right hint: port summary or short state
+                    // Right hint: port summary while running, otherwise Docker's
+                    // uptime/exit status text (e.g. "Up 4 hours" / "Exited (0)").
                     let hint_raw =
                         if !c.ports_summary.is_empty() && c.state.eq_ignore_ascii_case("running") {
                             sanitize_ui_cow(&c.ports_summary)
+                        } else if !c.status.is_empty() {
+                            sanitize_ui_cow(&c.status)
                         } else {
                             sanitize_ui_cow(&c.state)
                         };
-                    let hint = fit_str_with_ellipsis(hint_raw.as_ref(), 10, icons);
+                    let hint = fit_str_with_ellipsis(hint_raw.as_ref(), 12, icons);
                     let hint_w = UnicodeWidthStr::width(hint.as_ref()) as u16;
                     let avail = right.saturating_sub(x);
                     let show_hint = !hint.is_empty() && avail > hint_w + 6;
@@ -1208,6 +1272,32 @@ fn draw_live_stats_card(frame: &mut Frame, area: Rect, app: &App) {
                     .add_modifier(Modifier::BOLD),
             );
         }
+    }
+
+    // Row 3: Healthcheck status from the inspect payload.
+    if inside.height >= 4 {
+        let y3 = inside.y + 3;
+        let raw = if app.inspect.health_status.is_empty() {
+            "n/a"
+        } else {
+            app.inspect.health_status.as_str()
+        };
+        let label = format!("Health: {raw}");
+        let health = fit_str_with_ellipsis(&label, inside.width.saturating_sub(2) as usize, icons);
+        let style = match raw {
+            "healthy" => Style::default().bg(theme.canvas).fg(theme.success),
+            "unhealthy" => Style::default().bg(theme.canvas).fg(theme.error),
+            "starting" => Style::default().bg(theme.canvas).fg(theme.warning),
+            _ => muted,
+        };
+        write_clipped(
+            buf,
+            inside.x + 1,
+            y3,
+            inside.width.saturating_sub(1) as usize,
+            health.as_ref(),
+            style,
+        );
     }
 }
 
@@ -2784,6 +2874,8 @@ fn draw_helper_bar(frame: &mut Frame, area: Rect, app: &App, hits: &mut RenderHi
                 ("[s]", "Start", Some(Char('s'))),
                 ("[x]", "Stop", Some(Char('x'))),
                 ("[r]", "Restart", Some(Char('r'))),
+                ("[u]", "Pause", Some(Char('u'))),
+                ("[K]", "Kill", Some(Char('K'))),
                 ("[d]", "Remove", Some(Char('d'))),
                 ("[b]", "Bash", Some(Char('b'))),
                 ("[c]", "Compose", Some(Char('c'))),

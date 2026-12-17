@@ -56,7 +56,7 @@ Ruang kerja utama Dockenk disusun dalam **Layout Bento 6-Kartu** ditambah frame 
 - **Pengelompokan Otomatis Docker Compose:** Membaca label `com.docker.compose.project`, `com.docker.compose.service`, dan `com.docker.compose.project.working_dir` untuk menyusun hierarki tree `Compose Project -> Services/Containers` secara otomatis, terpisah dari kelompok `Standalone Containers`.
 - **Indikator Status Real-Time:** Menampilkan ikon status semantik (`running` / `healthy`, `restarting` / `starting`, `paused`, `exited` / `dead`), nama container/service, image badge dengan klasifikasi ikon (`classify_image`), dan uptime/exit code ringkas.
 - **Siklus Hidup Container & Compose (`[c]`):**
-  - Aksi per-container: Start (`s`), Stop (`x`), Restart (`r`), Pause/Unpause (`u`), Kill (`K` dengan konfirmasi), dan Remove (`d` / `Delete` dengan konfirmasi dan opsi hapus anonymous volume).
+  - Aksi per-container: Start (`s`), Stop (`x`), Restart (`r`), Pause/Unpause (`u`), Kill (`K` dengan konfirmasi), dan Remove (`d` / `Delete` dengan konfirmasi dan opsi hapus anonymous volume). Start/Stop/Pause menolak state yang tidak sesuai dengan pesan status, tanpa mengirim perintah ke Docker.
   - Aksi per-stack Compose (`c` membuka menu aksi Compose pada project terpilih): `up -d`, `down`, `restart`, `pull`, dan `build`, dengan output proses yang dialirkan langsung ke kartu `Tasks & Pulling`.
 - **Navigasi Cepat:** Mendukung expand/collapse node tree (`Enter` / `Space` / `Left` / `Right` atau klik mouse) serta pencarian/jump cepat pada daftar container.
 
@@ -158,7 +158,7 @@ Dockenk menjamin paritas interaksi: seluruh tugas operasional dapat diselesaikan
 | Floating PTY Bash Terminal | `b` (Buka/Resume), `Ctrl+G` (Hide ke background) | Klik chip `[b] Bash` atau tombol `[Ctrl+G] Hide` di header modal |
 | Menu Docker Compose | `c` | Klik helper `[c] Compose` lalu pilih aksi |
 | Pull Image Baru | `p` | Klik helper `[p] Pull` |
-| Filter / Cari di Log & List | `Ctrl+F` atau `/` | Klik chip `⌕ Filter` di baris tab kartu `[3]` |
+| Filter / Cari di Log & List | `Ctrl+F` atau `/` | Klik chip `⌕ Filter` di baris tab kartu `[3]`, atau chip `Filter` di header Explorer |
 | Pengaturan Tampilan Runtime | `Alt+P` (Tema, Mode Warna, Profil Ikon) | Klik opsi di dalam modal Appearance (`Apply` / `Cancel`) |
 | Bantuan & Keluar | `F1` atau `?` (Help), `q` atau `Ctrl+Q` (Quit) | Klik chip `[F1] All` atau `[Ctrl+Q] Quit` di Helper |
 

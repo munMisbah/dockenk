@@ -88,6 +88,7 @@ pub struct ContainerInspectDetail {
     pub privileged: bool,
     pub added_capabilities: Vec<String>,
     pub healthcheck: String,
+    pub health_status: String,
     pub restart_policy: String,
 }
 
@@ -228,7 +229,7 @@ pub enum BackendEvent {
     },
     ContainerInspectLoaded {
         generation: u64,
-        detail: ContainerInspectDetail,
+        detail: Box<ContainerInspectDetail>,
     },
     ContainerStatsSample {
         generation: u64,
@@ -467,7 +468,7 @@ async fn run_docker_worker(
                                 let detail = map_inspect_detail(&inspect_id, &resp);
                                 let _ = inspect_tx.send(BackendEvent::ContainerInspectLoaded {
                                     generation,
-                                    detail,
+                                    detail: Box::new(detail),
                                 }).await;
                             }
                         });
@@ -1297,6 +1298,21 @@ fn map_inspect_detail(
         .filter(|text| !text.is_empty() && text != "NONE")
         .unwrap_or_else(|| "none".to_string());
 
+    let health_status =
+        resp.state
+            .as_ref()
+            .and_then(|state| state.health.as_ref())
+            .and_then(|health| health.status)
+            .map(|status| match status {
+                bollard::models::HealthStatusEnum::HEALTHY => "healthy",
+                bollard::models::HealthStatusEnum::STARTING => "starting",
+                bollard::models::HealthStatusEnum::UNHEALTHY => "unhealthy",
+                bollard::models::HealthStatusEnum::NONE
+                | bollard::models::HealthStatusEnum::EMPTY => "none",
+            })
+            .unwrap_or("none")
+            .to_string();
+
     ContainerInspectDetail {
         container_id: container_id.to_string(),
         env_vars,
@@ -1310,6 +1326,7 @@ fn map_inspect_detail(
         privileged,
         added_capabilities,
         healthcheck,
+        health_status,
         restart_policy,
     }
 }
